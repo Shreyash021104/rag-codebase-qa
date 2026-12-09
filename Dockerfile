@@ -2,7 +2,7 @@
 # (no API key needed to run), so the model is baked in at build time and the
 # container works fully offline for indexing + retrieval. A Groq/Anthropic
 # key is optional (for synthesized prose answers) and passed at runtime.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # git is needed at runtime to clone the repos users ask about.
 RUN apt-get update && apt-get install -y --no-install-recommends git \
