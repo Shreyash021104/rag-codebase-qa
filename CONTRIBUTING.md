@@ -2,8 +2,8 @@
 
 ## `main` is protected
 
-Every change goes through a pull request — CI must pass and a review is required
-before anything merges, including from the maintainer's own tooling. Fork the repo,
+Every change goes through a pull request, and the `test` CI check must pass before
+anything merges, including changes from the maintainer's own tooling. Fork the repo,
 branch off `main`, open a PR into `main`.
 
 ## Before you open a PR
@@ -24,6 +24,8 @@ branch off `main`, open a PR into `main`.
   for it in the eval set.
 - Incremental re-indexing: only re-chunk files whose content hash changed.
 - Stream the LLM response for lower perceived latency.
+- Add an MCP tool (`app/mcp_server.py`), for example `get_file(repo, path, start, end)`,
+  with a test in `tests/test_mcp.py`.
 
 ## License
 

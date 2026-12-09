@@ -36,6 +36,10 @@ services:
       # synthesized prose answer.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # MCP endpoint for AI agents is at http://localhost:8000/mcp. Set a
+      # token before exposing this port beyond your machine.
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      ALLOWED_GIT_HOSTS: ${ALLOWED_GIT_HOSTS:-github.com,gitlab.com,codeberg.org,bitbucket.org}
     depends_on:
       db:
         condition: service_healthy

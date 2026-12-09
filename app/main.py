@@ -1,136 +1,80 @@
+import hmac
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel
+from starlette.responses import JSONResponse
 
-from . import ingest, llm, retrieval
-from .db import get_conn, init_schema
+from . import ingest, llm, repos
+from .config import MCP_AUTH_TOKEN
+from .db import init_schema
+from .mcp_server import build_http_app, mcp
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_schema()
-    yield
+    # The MCP transport keeps a task group for in-flight requests; it has to
+    # be running for /mcp to answer. Its session manager can only run once,
+    # so each startup builds a fresh transport app and swaps it in behind
+    # the (fixed) mount below.
+    mcp_gate.inner = build_http_app()
+    async with mcp.session_manager.run():
+        yield
 
 
 app = FastAPI(title="RAG Codebase Q&A", lifespan=lifespan)
 
 
 class CreateRepoRequest(BaseModel):
-    url: HttpUrl
+    url: str
 
 
 class AskRequest(BaseModel):
     question: str
 
 
-def _repo_row_to_dict(row) -> dict:
-    return {
-        "id": row[0],
-        "url": row[1],
-        "name": row[2],
-        "status": row[3],
-        "error": row[4],
-        "chunk_count": row[5],
-        "indexed_at": row[6].isoformat() if row[6] else None,
-    }
-
-
-REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at"
+def _http_error(exc: repos.RepoError) -> HTTPException:
+    return HTTPException(exc.status_code, str(exc))
 
 
 @app.get("/health")
 def health():
-    return {"ok": True, "llm_configured": llm.llm_available()}
+    return {"ok": True, "llm_configured": llm.llm_available(), "mcp_path": "/mcp"}
 
 
 @app.post("/api/repos", status_code=201)
 def create_repo(body: CreateRepoRequest, background: BackgroundTasks):
-    url = str(body.url)
-    if not url.startswith("https://"):
-        raise HTTPException(400, "Only https git URLs are supported")
-    name = url.rstrip("/").removesuffix(".git").split("/")[-1]
-    conn = get_conn()
     try:
-        row = conn.execute(
-            f"INSERT INTO repos (url, name) VALUES (%s, %s) RETURNING {REPO_COLUMNS}",
-            (url, name),
-        ).fetchone()
-        conn.commit()
-    finally:
-        conn.close()
-    background.add_task(ingest.index_repo, row[0], url)
-    return _repo_row_to_dict(row)
+        repo = repos.create_repo(body.url)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+    background.add_task(ingest.index_repo, repo["id"], repo["url"])
+    return repo
 
 
 @app.get("/api/repos")
 def list_repos():
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            f"SELECT {REPO_COLUMNS} FROM repos ORDER BY created_at DESC"
-        ).fetchall()
-    finally:
-        conn.close()
-    return {"repos": [_repo_row_to_dict(r) for r in rows]}
+    return {"repos": repos.list_repos()}
 
 
 @app.get("/api/repos/{repo_id}")
 def get_repo(repo_id: int):
-    conn = get_conn()
     try:
-        row = conn.execute(
-            f"SELECT {REPO_COLUMNS} FROM repos WHERE id = %s", (repo_id,)
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise HTTPException(404, "Repo not found")
-    return _repo_row_to_dict(row)
+        return repos.get_repo(repo_id)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
 
 
 @app.post("/api/repos/{repo_id}/ask")
 def ask(repo_id: int, body: AskRequest):
-    conn = get_conn()
     try:
-        row = conn.execute(
-            "SELECT status FROM repos WHERE id = %s", (repo_id,)
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise HTTPException(404, "Repo not found")
-    if row[0] != "ready":
-        raise HTTPException(409, f"Repo is not ready yet (status: {row[0]})")
-
-    question = body.question.strip()
-    if not question:
-        raise HTTPException(400, "Question must not be empty")
-
-    chunks = retrieval.search(repo_id, question)
-    sources = [
-        {
-            "file_path": c.file_path,
-            "start_line": c.start_line,
-            "end_line": c.end_line,
-            "symbol": c.symbol,
-            "content": c.content,
-        }
-        for c in chunks
-    ]
-
-    answer = None
-    if chunks and llm.llm_available():
-        answer = llm.synthesize_answer(question, chunks)
-
-    return {
-        "question": question,
-        "answer": answer,
-        "llm_configured": llm.llm_available(),
-        "sources": sources,
-    }
+        repo = repos.get_repo(repo_id)
+        return repos.ask(repo, body.question).to_dict()
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
 
 
 @app.get("/")
@@ -139,3 +83,32 @@ def index_page():
 
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+class MCPAuth:
+    """Optional bearer-token gate in front of the MCP endpoint.
+
+    Off by default (localhost use, where DNS-rebinding protection already
+    stops browsers from reaching it). Set MCP_AUTH_TOKEN before exposing the
+    server on a network; clients then send "Authorization: Bearer <token>".
+    """
+
+    def __init__(self, inner, token: str):
+        self.inner = inner
+        self.token = token
+
+    async def __call__(self, scope, receive, send):
+        if self.token and scope["type"] == "http":
+            headers = dict(scope.get("headers") or [])
+            given = headers.get(b"authorization", b"").decode("latin-1")
+            expected = f"Bearer {self.token}"
+            if not hmac.compare_digest(given.encode(), expected.encode()):
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                return
+        await self.inner(scope, receive, send)
+
+
+# Mounted last so it only sees paths no route above claimed (i.e. /mcp).
+# The real transport app is plugged in by lifespan() at startup.
+mcp_gate = MCPAuth(JSONResponse({"error": "starting up"}, status_code=503), MCP_AUTH_TOKEN)
+app.mount("/", mcp_gate)

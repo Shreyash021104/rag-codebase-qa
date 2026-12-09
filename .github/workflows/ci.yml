@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: CI only reads the code.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -84,6 +88,15 @@ jobs:
             sleep 5
           done
           echo "indexing did not finish" >&2; exit 1
+
+      - name: Query it through the MCP endpoint, like an AI agent would
+        run: |
+          H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
+          curl -sf -X POST http://localhost:8000/mcp $H \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          out=$(curl -sf -X POST http://localhost:8000/mcp $H \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"holi","query":"how does the page render","limit":3}}}')
+          echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:600]); assert 'result(s) from holi' in t, t"
 
       - name: Tear down
         if: always()

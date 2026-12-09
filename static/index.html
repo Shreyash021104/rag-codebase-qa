@@ -62,6 +62,18 @@
     overflow-x: auto; font: 12.5px/1.5 var(--mono); color: var(--text);
   }
   .spinner { color: var(--text-dim); }
+  details.agent > summary { cursor: pointer; font-weight: 600; list-style: none; }
+  details.agent > summary::after { content: " +"; color: var(--text-dim); }
+  details.agent[open] > summary::after { content: " -"; }
+  .agent p { margin: 10px 0 6px; font-size: 14px; color: var(--text-dim); }
+  .cmd { display: flex; gap: 8px; align-items: flex-start; }
+  .cmd pre {
+    flex: 1; margin: 0; padding: 10px 12px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 8px; overflow-x: auto;
+    font: 12.5px/1.5 var(--mono); white-space: pre;
+  }
+  .cmd button { padding: 6px 12px; font-size: 13px; background: var(--border); color: var(--text); }
+  .tools { font: 12.5px/1.7 var(--mono); color: var(--text-dim); }
 </style>
 </head>
 <body>
@@ -75,6 +87,19 @@
       <button type="submit">Index repo</button>
     </form>
     <div id="repo-list"></div>
+  </div>
+
+  <div class="panel">
+    <details class="agent" id="agent-panel">
+      <summary>Connect your AI agent (MCP)</summary>
+      <p>Let Claude Code, Cursor or VS Code search the repos you index here, so the agent reads the real code instead of guessing. Retrieval runs on this server, so no LLM key is needed.</p>
+      <p>Claude Code:</p>
+      <div class="cmd"><pre id="cmd-claude"></pre><button type="button" data-copy="cmd-claude">Copy</button></div>
+      <p>Cursor (<code>.cursor/mcp.json</code>) or VS Code (<code>.vscode/mcp.json</code>: rename <code>mcpServers</code> to <code>servers</code> and add <code>"type": "http"</code>):</p>
+      <div class="cmd"><pre id="cmd-json"></pre><button type="button" data-copy="cmd-json">Copy</button></div>
+      <p>Tools the agent gets:</p>
+      <div class="tools">search_code(repo, query) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; get_repo(repo) &middot; list_repos()</div>
+    </details>
   </div>
 
   <div class="panel" id="ask-panel" hidden>
@@ -100,7 +125,8 @@ async function api(path, opts) {
 }
 
 function statusChip(repo) {
-  return `<span class="status ${repo.status}">${repo.status}</span>`;
+  const s = escapeHtml(repo.status);
+  return `<span class="status ${s}">${s}</span>`;
 }
 
 async function refreshRepos() {
@@ -108,9 +134,9 @@ async function refreshRepos() {
   const list = $("#repo-list");
   list.innerHTML = repos.map((r) => `
     <div class="repo ${selectedRepo === r.id ? "selected" : ""}" data-id="${r.id}" data-status="${r.status}">
-      <span class="name">${r.name}</span>
+      <span class="name">${escapeHtml(r.name)}</span>
       ${statusChip(r)}
-      <span class="meta">${r.status === "ready" ? r.chunk_count + " chunks" : (r.error || "")}</span>
+      <span class="meta">${r.status === "ready" ? r.chunk_count + " chunks" : escapeHtml(r.error || "")}</span>
     </div>`).join("");
   for (const el of list.querySelectorAll(".repo")) {
     el.onclick = () => {
@@ -128,10 +154,32 @@ async function refreshRepos() {
 
 $("#repo-form").onsubmit = async (e) => {
   e.preventDefault();
-  await api("/api/repos", { method: "POST", body: JSON.stringify({ url: $("#repo-url").value }) });
-  $("#repo-url").value = "";
+  try {
+    await api("/api/repos", { method: "POST", body: JSON.stringify({ url: $("#repo-url").value }) });
+    $("#repo-url").value = "";
+  } catch (err) {
+    alert(err.message);
+  }
   refreshRepos();
 };
+
+// MCP setup snippets use this page's own address, so they're copy-paste
+// correct whether the server runs on localhost:8000 or behind a domain.
+const mcpUrl = `${location.origin}/mcp`;
+$("#cmd-claude").textContent = `claude mcp add --transport http codebase-qa ${mcpUrl}`;
+$("#cmd-json").textContent = JSON.stringify(
+  { mcpServers: { "codebase-qa": { url: mcpUrl } } }, null, 2);
+for (const btn of document.querySelectorAll("[data-copy]")) {
+  btn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("#" + btn.dataset.copy).textContent);
+      btn.textContent = "Copied";
+    } catch {
+      btn.textContent = "Select + copy";
+    }
+    setTimeout(() => (btn.textContent = "Copy"), 1500);
+  };
+}
 
 $("#ask-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -152,7 +200,7 @@ $("#ask-form").onsubmit = async (e) => {
     for (const s of data.sources) {
       html += `
         <details class="source">
-          <summary>${s.file_path}:${s.start_line}-${s.end_line}${s.symbol ? ` <span class="sym">${s.symbol}</span>` : ""}</summary>
+          <summary>${escapeHtml(s.file_path)}:${s.start_line}-${s.end_line}${s.symbol ? ` <span class="sym">${escapeHtml(s.symbol)}</span>` : ""}</summary>
           <pre>${escapeHtml(s.content)}</pre>
         </details>`;
     }
@@ -165,7 +213,7 @@ $("#ask-form").onsubmit = async (e) => {
 };
 
 function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 refreshRepos();

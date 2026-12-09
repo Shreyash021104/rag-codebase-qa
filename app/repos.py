@@ -1,0 +1,196 @@
+"""Repo operations shared by the REST API and the MCP server.
+
+Both front doors (the web UI's JSON API and the MCP endpoint that AI coding
+agents talk to) need the same four things: validate a git URL, start
+indexing, look repos up, and answer a question. Keeping that logic here means
+a fix (say, to URL validation) can't land in one door and miss the other.
+"""
+
+import threading
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from . import ingest, llm, retrieval
+from .config import ALLOWED_GIT_HOSTS
+from .db import get_conn
+
+REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at"
+
+
+class RepoError(Exception):
+    """A caller mistake we can explain (bad URL, unknown repo, not ready)."""
+
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass
+class AskResult:
+    question: str
+    answer: str | None
+    llm_configured: bool
+    sources: list[dict]
+
+    def to_dict(self) -> dict:
+        return {
+            "question": self.question,
+            "answer": self.answer,
+            "llm_configured": self.llm_configured,
+            "sources": self.sources,
+        }
+
+
+def validate_repo_url(url: str, allowed_hosts: list[str] | None = None) -> str:
+    """Return a cleaned clone URL, or raise RepoError explaining why not.
+
+    Rules: https only, no embedded credentials (they would be stored in the
+    database and shown in the UI), and the host must be on the allowlist so
+    the server can't be pointed at internal addresses.
+    """
+    allowed = ALLOWED_GIT_HOSTS if allowed_hosts is None else allowed_hosts
+    url = (url or "").strip()
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        raise RepoError("Only https git URLs are supported")
+    if parts.username or parts.password:
+        raise RepoError("Remove credentials from the URL; only public repos are supported")
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise RepoError("URL has no host")
+    if "*" not in allowed and host not in allowed:
+        raise RepoError(
+            f"Host '{host}' is not allowed. Allowed hosts: {', '.join(allowed)} "
+            "(set ALLOWED_GIT_HOSTS to change this)"
+        )
+    path = parts.path.rstrip("/")
+    if path.count("/") < 2:
+        raise RepoError("URL should look like https://host/owner/repo")
+    if parts.query or parts.fragment:
+        raise RepoError("URL must not contain a query string or fragment")
+    return f"https://{parts.netloc}{path}"
+
+
+def repo_name(url: str) -> str:
+    return url.rstrip("/").removesuffix(".git").split("/")[-1]
+
+
+def row_to_dict(row) -> dict:
+    return {
+        "id": row[0],
+        "url": row[1],
+        "name": row[2],
+        "status": row[3],
+        "error": row[4],
+        "chunk_count": row[5],
+        "indexed_at": row[6].isoformat() if row[6] else None,
+    }
+
+
+def create_repo(url: str) -> dict:
+    """Validate and record a repo. Indexing is started by the caller."""
+    clean = validate_repo_url(url)
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"INSERT INTO repos (url, name) VALUES (%s, %s) RETURNING {REPO_COLUMNS}",
+            (clean, repo_name(clean)),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    return row_to_dict(row)
+
+
+def start_indexing_in_thread(repo: dict) -> None:
+    # The REST API uses FastAPI's BackgroundTasks; MCP tool calls have no such
+    # hook, so they hand the job to a daemon thread. index_repo records its
+    # own progress and failures in the repos table either way.
+    threading.Thread(
+        target=ingest.index_repo, args=(repo["id"], repo["url"]), daemon=True
+    ).start()
+
+
+def list_repos() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(f"SELECT {REPO_COLUMNS} FROM repos ORDER BY created_at DESC").fetchall()
+    finally:
+        conn.close()
+    return [row_to_dict(r) for r in rows]
+
+
+def get_repo(repo_id: int) -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute(f"SELECT {REPO_COLUMNS} FROM repos WHERE id = %s", (repo_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise RepoError("Repo not found", 404)
+    return row_to_dict(row)
+
+
+def resolve_repo(ref: str | int) -> dict:
+    """Find a repo by id, name ("flask"), owner/name ("pallets/flask") or URL.
+
+    AI agents don't know our numeric ids, so MCP tools accept whatever the
+    agent naturally has. When several rows match (the same repo indexed twice),
+    the most recent ready one wins.
+    """
+    text = str(ref).strip()
+    if text.isdigit():
+        return get_repo(int(text))
+    needle = text.lower().rstrip("/").removesuffix(".git")
+    repos = list_repos()  # newest first
+    matches = [
+        r
+        for r in repos
+        if r["url"].lower().rstrip("/").removesuffix(".git") == needle
+        or r["name"].lower() == needle
+        or r["url"].lower().rstrip("/").removesuffix(".git").endswith("/" + needle)
+    ]
+    if not matches:
+        raise RepoError(f"No indexed repo matches '{text}'. Use list_repos to see what exists.", 404)
+    ready = [r for r in matches if r["status"] == "ready"]
+    return (ready or matches)[0]
+
+
+def _to_source(c: retrieval.RetrievedChunk) -> dict:
+    return {
+        "file_path": c.file_path,
+        "start_line": c.start_line,
+        "end_line": c.end_line,
+        "symbol": c.symbol,
+        "content": c.content,
+    }
+
+
+def _require_ready(repo: dict) -> None:
+    if repo["status"] != "ready":
+        detail = f" ({repo['error']})" if repo["status"] == "failed" and repo["error"] else ""
+        raise RepoError(f"Repo is not ready yet (status: {repo['status']}){detail}", 409)
+
+
+def search(repo: dict, query: str, limit: int | None = None) -> list[dict]:
+    _require_ready(repo)
+    query = (query or "").strip()
+    if not query:
+        raise RepoError("Question must not be empty")
+    chunks = retrieval.search(repo["id"], query)
+    if limit is not None:
+        chunks = chunks[: max(1, limit)]
+    return [_to_source(c) for c in chunks]
+
+
+def ask(repo: dict, question: str) -> AskResult:
+    _require_ready(repo)
+    question = (question or "").strip()
+    if not question:
+        raise RepoError("Question must not be empty")
+    chunks = retrieval.search(repo["id"], question)
+    sources = [_to_source(c) for c in chunks]
+    answer = None
+    if chunks and llm.llm_available():
+        answer = llm.synthesize_answer(question, chunks)
+    return AskResult(question, answer, llm.llm_available(), sources)
