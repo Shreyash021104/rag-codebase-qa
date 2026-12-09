@@ -30,6 +30,72 @@ top of the retrieved code? Set a free [Groq](https://console.groq.com) key first
 
 Prefer a manual (non-Docker) setup? See [Running locally](#running-locally).
 
+## Use it from your AI coding agent (MCP)
+
+The same server is also an [MCP](https://modelcontextprotocol.io) server, so Claude
+Code, Cursor or VS Code can search the repos you index instead of guessing about
+them. With `docker compose up` running:
+
+```bash
+claude mcp add --transport http codebase-qa http://localhost:8000/mcp
+```
+
+Cursor (`.cursor/mcp.json`), or VS Code (`.vscode/mcp.json`, with `servers` as the
+top-level key and `"type": "http"` added):
+
+```json
+{ "mcpServers": { "codebase-qa": { "url": "http://localhost:8000/mcp" } } }
+```
+
+The web UI shows these snippets with the right address filled in
+(**Connect your AI agent**):
+
+<p align="center"><img src="docs/mcp-connect.png" alt="The Connect your AI agent panel in the web UI, showing the claude mcp add command and the Cursor JSON config" width="80%"></p>
+
+Tools the agent gets:
+
+| Tool | What it does |
+|---|---|
+| `search_code(repo, query, limit=8)` | Hybrid search (vectors + identifier-aware BM25), ranked excerpts with `file:line` citations. **No LLM key needed**: your agent is the LLM. |
+| `ask_codebase(repo, question)` | Prose answer with citations, if this server has a Groq/Anthropic key; otherwise the excerpts. |
+| `index_repo(url)` | Starts indexing a public repo in the background. Reuses an existing index of the same URL. |
+| `get_repo(repo)` / `list_repos()` | Indexing status and what is available. |
+
+`repo` can be an id, a name (`flask`), `owner/name` (`pallets/flask`) or the URL. A
+real session against this repo's sister project (code excerpts trimmed; recorded in a
+sandbox that used a stand-in embedder, so ranking with the real bge model can differ):
+
+```text
+> index_repo("https://github.com/Shreyash021104/distributed-rate-limiter-gateway")
+Indexing started: id=1 distributed-rate-limiter-gateway. Poll get_repo('1').
+> search_code("Shreyash021104/distributed-rate-limiter-gateway", "tokenBucket refill", limit=3)
+3 result(s) from distributed-rate-limiter-gateway (https://github.com/Shreyash021104/distributed-rate-limiter-gateway), best first:
+[1] src/limiters/tokenBucket.ts:18-21 (TokenBucketOptions)
+[2] src/limiters/tokenBucket.ts:6-16 ("ioredis")
+[3] src/limiters/tokenBucket.ts:23-51 (TokenBucketLimiter)
+```
+
+For clients that launch a subprocess instead of connecting over HTTP, there is a stdio
+mode: `python -m app.mcp_server` (needs `DATABASE_URL`).
+
+**Exposing it beyond localhost?** Set `MCP_AUTH_TOKEN` (clients then send
+`Authorization: Bearer <token>`; in Claude Code add `--header "Authorization: Bearer ..."`)
+and add your hostname to `MCP_ALLOWED_HOSTS`. See [SECURITY.md](SECURITY.md).
+
+### How this compares
+
+| | This project | [DeepWiki MCP](https://docs.devin.ai/work-with-devin/deepwiki-mcp) | [Sourcebot MCP](https://docs.sourcebot.dev/docs/more/mcp-server) |
+|---|---|---|---|
+| Runs where | Your machine (`docker compose up`) | Hosted by Cognition | Your Sourcebot instance |
+| Which repos | Any public repo on an allowed host, indexed on demand | Public repos only on the free service; private needs a Devin account | Repos configured in Sourcebot |
+| Needs | Docker. No API key for search | Nothing (free, no auth) | Node 18+, a running Sourcebot, and auth disabled on it |
+| Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Code search (`search_code`, `get_file_source`) |
+
+Facts from each project's own docs, read 2026-12-09. DeepWiki is the easiest if your
+repo is public and you are happy with a hosted service. Sourcebot is a fuller code
+search platform. This project is the small, local option that works offline after the
+first build and adds semantic search on top of keyword search.
+
 ## The problem
 
 LLMs answer questions about code fluently and are routinely wrong about *your* code
@@ -84,6 +150,7 @@ specific ways this project is built around:
 | Keyword leg | BM25 (`rank-bm25`) with code-aware tokenization, fused via RRF |
 | LLM | Claude *or* Groq (Llama) — pluggable, auto-detected from configured key; strictly grounded prompting with mandatory citations; optional at runtime |
 | API/frontend | FastAPI + a single static page (no build step) |
+| Agent access | MCP server (official `mcp` Python SDK), Streamable HTTP at `/mcp` plus stdio |
 
 ## The hardest decisions
 
@@ -193,7 +260,8 @@ Anthropic) key just upgrades the raw excerpts into a synthesized prose answer.
 First indexing run downloads the embedding model (~130MB, one time, cached).
 
 ```bash
-# Run the tests (chunker correctness; schema test runs if DATABASE_URL is set):
+# Run the tests (chunker + URL validation always; schema, MCP and HTTP tests
+# run when DATABASE_URL is set; they use a stand-in embedder, no model download):
 .venv/bin/python -m pytest
 
 # Reproduce the eval (index the labeled repo first via the UI or API, note its id):
@@ -214,6 +282,18 @@ First indexing run downloads the embedding model (~130MB, one time, cached).
   harness exists precisely to measure whether that's worth the latency here.
 - **Answers aren't streamed** — for long syntheses, streaming the Claude response
   would cut perceived latency substantially.
+
+## Configuration
+
+All optional, via environment variables or `.env` (see `.env.example`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GROQ_API_KEY` / `ANTHROPIC_API_KEY` | empty | Prose answers. Without one you get cited excerpts. |
+| `EMBEDDING_PROVIDER` | `local` | `local` (bge-small, no key) or `gemini` |
+| `ALLOWED_GIT_HOSTS` | `github.com,gitlab.com,codeberg.org,bitbucket.org` | Hosts the indexer may clone from. `*` allows any https host. |
+| `MCP_AUTH_TOKEN` | empty | Bearer token required on `/mcp` when set |
+| `MCP_ALLOWED_HOSTS` | `localhost:*,127.0.0.1:*,[::1]:*` | Host headers `/mcp` accepts (DNS-rebinding protection) |
 
 ## License
 
