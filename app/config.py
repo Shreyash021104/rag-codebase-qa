@@ -58,3 +58,29 @@ FUSED_TOP_K = int(os.environ.get("FUSED_TOP_K", "8"))
 CLONE_DIR = os.environ.get("CLONE_DIR", "/tmp/rag-codebase-clones")
 
 MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", str(512 * 1024)))
+
+# Which git hosts the server will clone from. Indexing clones whatever URL a
+# caller hands it, and since the MCP endpoint lets an AI agent (which may be
+# reading untrusted text) ask for indexing too, an open door here would let
+# anyone make this server fetch from internal hosts (SSRF). Comma-separated
+# hostnames; "*" allows any https host (only do that on a private network).
+ALLOWED_GIT_HOSTS = [
+    h.strip().lower()
+    for h in os.environ.get(
+        "ALLOWED_GIT_HOSTS", "github.com,gitlab.com,codeberg.org,bitbucket.org"
+    ).split(",")
+    if h.strip()
+]
+
+# MCP endpoint (/mcp). Optional bearer token: when set, every MCP request must
+# send "Authorization: Bearer <token>". Leave empty for a localhost-only setup.
+MCP_AUTH_TOKEN = os.environ.get("MCP_AUTH_TOKEN", "")
+
+# Host headers the MCP endpoint accepts (DNS-rebinding protection: a web page
+# in your browser can't talk to localhost:8000/mcp through a hostname it
+# controls). Add your domain here if you put the server behind one.
+MCP_ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.environ.get("MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*,[::1]:*").split(",")
+    if h.strip()
+]
