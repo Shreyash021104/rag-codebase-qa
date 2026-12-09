@@ -4,7 +4,7 @@
 # wouldn't fit a free 512MB tier anyway. Local dev still uses requirements.txt
 # for the local embedding option.
 anthropic==0.117.0
-fastapi==0.139.2
+fastapi==0.165.2
 google-genai==2.12.1
 mcp==2.3.0
 openai==2.46.0
