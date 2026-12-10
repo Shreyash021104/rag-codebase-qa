@@ -34,49 +34,51 @@ free tier or Anthropic key for prose answers in the web UI. Possible later: a ho
 instance for teams with private-repo support (not decided; would need auth and per-user
 isolation first).
 
-## Executive status (updated 2026-12-09)
+## Executive status (updated 2026-12-10)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | MCP shipped; positioning is now "real code for your agent, locally" | 0 stars; no launch yet |
-| CPO | Agent users get value with zero keys; UI has copyable setup | Docker build takes minutes on first run |
-| CTO | 35 tests (was 6), incl. end-to-end index + MCP search | Chunker mislabels some import blocks (`"ioredis"`); wholesale re-index |
-| CISO | SSRF allowlist, UI escaping, MCP Host checks + optional token, SECURITY.md, Dependabot, CI read-only token | No auth on web UI/REST (documented, localhost by design) |
-| COO | CI checks the MCP endpoint against the real model in Docker | No release, no CHANGELOG, no published image |
-| CMO | README has MCP section, real screenshot, sourced comparison | No LAUNCH.md yet |
-| CFO | $0 default path | Real-model indexing time and LLM cost per question not measured by us |
-| GC | MIT; deps MIT/Apache-2.0/LGPL-3.0 (psycopg) | No third-party notices in image; no name/trademark search yet |
+| CEO | MCP + incremental refresh shipped: "real, current code for your agent, locally" | 0 stars; no launch yet |
+| CPO | Returning users can update a repo in one click or one MCP call, and see what changed | Agents can't read around a hit (`get_file` missing) |
+| CTO | 45 tests (was 35); refresh tested against a real local git remote; stuck jobs recover on restart | Chunker mislabels import blocks (`"ioredis"`); refresh is manual only |
+| CISO | Clone never prompts for credentials; failed refresh keeps the old index | Actions pinned to tags not SHAs (Scorecard); no auth on web UI/REST (localhost by design) |
+| COO | CHANGELOG.md, issue and PR templates; CI smoke now also refreshes the indexed repo | Streaming deferred twice; 9 Dependabot PRs waiting on Shreyash |
+| CMO | README has refresh section with real screenshot and measured numbers | No LAUNCH.md yet |
+| CFO | Refresh of an unchanged repo embeds 0 chunks; embed counts recorded per sync | Real-model indexing time and LLM cost per answer still not measured by us |
+| GC | No new dependencies this run | No third-party notices in image; no name/trademark search yet |
 
 ## Roadmap (priority order)
 
 1. [x] MCP server for AI coding agents, with UI setup panel [CPO] (2026-12-09)
-2. [ ] Streaming answers (SSE) in the web UI and API [COO]
-3. [ ] Incremental re-index (changed files only) with a Refresh button and MCP `refresh_repo` [CTO]
-4. [ ] Fix chunker symbol names for import/export blocks, re-run eval, publish numbers [CTO]
+2. [x] Incremental refresh (changed files only, vector reuse) with a Refresh button and MCP `refresh_repo` [CTO] (2026-12-10)
+3. [ ] Streaming answers (SSE) in the web UI and API [COO] (first in line)
+4. [ ] LAUNCH.md drafts (Show HN, 2 subreddits, X, LinkedIn) per social post rules [CMO]
 5. [ ] `get_file(repo, path, start, end)` MCP tool so agents can read around a hit [CPO]
-6. [ ] Measure real cost: indexing time and RAM for 3 repo sizes, tokens per answer [CFO]
-7. [ ] LAUNCH.md drafts (Show HN, 2 subreddits, X, LinkedIn) per social post rules [CMO]
-8. [ ] First semver release v0.1.0 with CHANGELOG.md [COO]
-9. [ ] Container image publishing workflow (GHCR), steps for Shreyash [COO]
-10. [ ] Third-party license notices in image and repo [GC]
-11. [ ] Cross-encoder re-ranking, measured with the eval set [CTO]
-12. [ ] Private repos via a server-side token (never stored in the DB URL) [CISO]
-13. [ ] Good first issues (3-5) and issue/PR templates, CODE_OF_CONDUCT.md [COO/CMO]
-14. [ ] Name and trademark check before launch [GC]
+6. [ ] Auto-refresh: re-check the commit when a repo is searched and its last sync is older than N hours (the pattern Context7 uses) [CPO/CTO]
+7. [ ] Fix chunker symbol names for import/export blocks, re-run eval, publish numbers [CTO]
+8. [ ] Measure real cost: indexing time and RAM for 3 repo sizes with the real model, tokens per answer [CFO]
+9. [ ] First semver release v0.1.0 (CHANGELOG.md now exists) [COO]
+10. [ ] Container image publishing workflow (GHCR), steps for Shreyash [COO]
+11. [ ] Pin GitHub Actions to commit SHAs (OpenSSF Scorecard Pinned-Dependencies) [CISO]
+12. [ ] Third-party license notices in image and repo [GC]
+13. [ ] Cross-encoder re-ranking, measured with the eval set [CTO]
+14. [ ] Private repos via a server-side token (never stored in the DB URL) [CISO]
+15. [ ] Good first issues (3-5) and CODE_OF_CONDUCT.md [COO/CMO]
+16. [ ] Name and trademark check before launch [GC]
 
-## Launch readiness checklist (2 of 15)
+## Launch readiness checklist (3 of 15)
 
 - [x] LICENSE present (MIT, already chosen) [GC]
 - [x] Repo public [CEO]
-- [ ] CI green on every PR (green on this PR is the first data point; keep it) [CTO/COO]
+- [ ] CI green on every PR (green on #3; keep it) [CTO/COO]
 - [ ] One-command quick start on a clean machine with a free no-key path (exists; needs a timed clean-machine check) [CPO/COO]
 - [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; needs real-model MCP demo) [CPO/CMO]
-- [ ] SECURITY.md, Dependabot, least-privilege CI, no secrets, known vulns fixed (all done this run; ticks after Dependabot's first pass) [CISO]
+- [x] SECURITY.md, Dependabot, least-privilege CI, no secrets, known vulns fixed (Dependabot's first pass ran 2026-12-09; its PRs wait on Shreyash) [CISO]
 - [ ] Branch protection on main: CI checks only, no required reviews (set; verify job name `test` stays required) [CISO/COO]
-- [ ] CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue/PR templates, 3-5 good first issues [COO/CMO]
-- [ ] Semver tagged release with CHANGELOG.md [COO]
+- [ ] CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue/PR templates, 3-5 good first issues (CONTRIBUTING and templates done; CoC and issues missing) [COO/CMO]
+- [ ] Semver tagged release with CHANGELOG.md (CHANGELOG done; no tag yet) [COO]
 - [ ] Package/container publishing workflow with steps for Shreyash [COO]
-- [ ] Cost and business model section with measured numbers [CFO]
+- [ ] Cost and business model section with measured numbers (refresh numbers measured; real-model numbers missing) [CFO]
 - [ ] Description, homepage and topics set via REST API (description and topics set; no homepage) [CMO]
 - [ ] LAUNCH.md drafted per social post rules [CMO]
 - [ ] Third-party license notices [GC]
@@ -86,7 +88,8 @@ Not launch ready.
 
 ## Open decisions for Shreyash
 
-- PR #2 (`fix/retrieval-tests-and-bounded-cache`, yours, open since 2026-09-10): merge or close. This run did not touch `app/retrieval.py` so it should still merge cleanly.
+- PR #2 (`fix/retrieval-tests-and-bounded-cache`, yours, open since 2026-09-10): merge or close. Runs so far have not touched `app/retrieval.py`, so it should still merge cleanly.
+- 9 Dependabot PRs (#4 to #12, opened 2026-12-09): the automation only merges its own `daily/` PRs, so these need you. Major bumps worth a look first: google-genai 2 to 3, actions/checkout 4 to 7, actions/setup-python 5 to 7, python 3.12 to 3.13 base image.
 - Publish a container image (GHCR needs no extra account; Docker Hub does)?
 - Product name: keep "RAG Codebase Q&A" or pick something searchable before launch.
 
@@ -98,6 +101,10 @@ Not launch ready.
 - Greptile community MCP wrapper: https://mcpservers.org/servers/sosacrazy126/greptile-mcp (listing only; not verified further)
 - MCP Python SDK 2.3.0 (`mcp` on PyPI), read from the installed package source.
 - pip-audit result for pytest 8.3.4: PYSEC-2026-1845 (run 2026-12-09).
+- Context7 library freshness (on-request check, 1 to 45 day thresholds, manual refresh): https://context7.com/docs/library-updates (read 2026-12-10)
+- Sourcegraph repo update frequency (polls, 45 s to 8 h): https://sourcegraph.com/docs/admin/repo/update-frequency (read 2026-12-10)
+- DeepWiki docs (no refresh interval stated; "regenerate your wiki"): https://docs.devin.ai/de/work-with-devin/deepwiki.md (read 2026-12-10)
+- LiveKit community thread on an outdated DeepWiki repo: https://community.livekit.io/t/livekit-livekit-composite-repo-seems-outdates/328 (read 2026-12-10)
 
 ## Decision Log
 
@@ -107,3 +114,7 @@ Not launch ready.
   agents can search indexed repos with no API key, bundled with an SSRF allowlist and
   other security hygiene. CTO (incremental re-index) and COO (streaming) deferred.
   Minutes: [meetings/2026-12-09-2010.md](meetings/2026-12-09-2010.md).
+- **2026-12-10 12:10 IST:** Second meeting. Shipped incremental refresh (Refresh button,
+  REST endpoint, MCP `refresh_repo`; only changed files re-chunked, vectors reused by
+  content hash, old index stays live). COO (streaming) deferred again and is first next;
+  CMO (LAUNCH.md) waits one meeting. Minutes: [meetings/2026-12-10-1210.md](meetings/2026-12-10-1210.md).
