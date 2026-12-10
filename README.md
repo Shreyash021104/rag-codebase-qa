@@ -59,7 +59,8 @@ Tools the agent gets:
 | `search_code(repo, query, limit=8)` | Hybrid search (vectors + identifier-aware BM25), ranked excerpts with `file:line` citations. **No LLM key needed**: your agent is the LLM. |
 | `ask_codebase(repo, question)` | Prose answer with citations, if this server has a Groq/Anthropic key; otherwise the excerpts. |
 | `index_repo(url)` | Starts indexing a public repo in the background. Reuses an existing index of the same URL. |
-| `get_repo(repo)` / `list_repos()` | Indexing status and what is available. |
+| `refresh_repo(repo)` | Pulls the latest commit and re-indexes only the files that changed. Search keeps working meanwhile. |
+| `get_repo(repo)` / `list_repos()` | Indexing status, the indexed commit, what the last refresh changed, and what is available. |
 
 `repo` can be an id, a name (`flask`), `owner/name` (`pallets/flask`) or the URL. A
 real session against this repo's sister project (code excerpts trimmed; recorded in a
@@ -81,6 +82,37 @@ mode: `python -m app.mcp_server` (needs `DATABASE_URL`).
 **Exposing it beyond localhost?** Set `MCP_AUTH_TOKEN` (clients then send
 `Authorization: Bearer <token>`; in Claude Code add `--header "Authorization: Bearer ..."`)
 and add your hostname to `MCP_ALLOWED_HOSTS`. See [SECURITY.md](SECURITY.md).
+
+## Keep an index fresh: incremental refresh
+
+Repos move. Click **Refresh** next to a repo in the web UI (or call
+`refresh_repo` from your agent, or `POST /api/repos/{id}/refresh`) and the server:
+
+1. Asks the remote for its current commit with `git ls-remote`. If it matches the
+   indexed commit, it stops there: no clone, no embedding, about half a second.
+2. Otherwise clones, hashes every file, and compares with the hashes stored at the last
+   index. Only added and changed files are re-chunked.
+3. Before embedding a chunk, it checks whether an identical chunk was embedded before
+   and reuses that vector. Editing one function in a big file re-embeds that function,
+   not the whole file.
+4. Swaps the new chunks in with a single database transaction. The old index keeps
+   answering searches until the moment of the swap, and a refresh that fails (repo
+   deleted, network down) leaves the old index in place and reports why.
+
+<p align="center"><img src="docs/refresh.png" alt="A repo row in the web UI showing the indexed commit and the last refresh: 0 added, 3 changed, 0 removed files, 0 chunks embedded, 67 reused, 0.85 seconds" width="80%"></p>
+
+Measured in a sandbox on [pallets/click](https://github.com/pallets/click) (145 files,
+1,330 chunks; stand-in embedder because the model download was blocked there, so real
+embedding time would make the full index slower and the savings larger):
+
+| Action | Time | Chunks embedded |
+|---|---|---|
+| First index | 3.31 s | 1,328 |
+| Refresh, remote unchanged | 0.41 s | 0 (no clone) |
+| Refresh, 3 files differ | 0.85 s | 0 (67 reused) |
+
+Databases created by older versions migrate in place on startup; their first refresh
+also reuses existing vectors.
 
 ### How this compares
 
@@ -274,9 +306,10 @@ First indexing run downloads the embedding model (~130MB, one time, cached).
   instance and portfolio-scale repos; multi-instance or monorepo scale moves this
   into Postgres full-text search (`tsvector` + GIN) so both retrieval legs live in
   the same store the vectors do.
-- **Re-indexing is wholesale** (delete + rebuild). Incremental indexing — re-chunk
-  only files whose git blob hash changed — is the obvious next step and the schema
-  already stores everything needed to diff.
+- **Refresh is manual.** Incremental refresh exists (only changed files, vectors
+  reused by content hash), but nothing triggers it on a schedule or from a push
+  webhook yet. At scale it would be a job queue fed by webhooks, with the
+  in-process background threads replaced by workers.
 - **No cross-encoder re-ranking.** The standard quality ladder after hybrid
   retrieval is re-ranking the top ~50 with a small cross-encoder model; the eval
   harness exists precisely to measure whether that's worth the latency here.

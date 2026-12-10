@@ -1,0 +1,34 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: input
+    id: repo
+    attributes:
+      label: Repo you indexed (if relevant)
+      placeholder: https://github.com/owner/repo
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options: [Web UI, REST API, MCP (Claude Code / Cursor / VS Code), docker compose setup, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error text
+      description: "`docker compose logs app` output, or the error shown. Remove any API keys."
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: "`git rev-parse --short HEAD` of your checkout"
