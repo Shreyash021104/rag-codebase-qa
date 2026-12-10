@@ -14,7 +14,14 @@ from . import ingest, llm, retrieval
 from .config import ALLOWED_GIT_HOSTS
 from .db import get_conn
 
-REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at"
+REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at, commit_sha, last_sync"
+
+# Statuses in which the repo has a complete index that can be searched.
+# "syncing" = a refresh is running; the previous index stays live until the
+# refresh swaps in the new one in a single transaction.
+SEARCHABLE = ("ready", "syncing")
+# Statuses of a first index still in progress.
+INDEXING = ("pending", "cloning", "chunking", "embedding")
 
 
 class RepoError(Exception):
@@ -84,6 +91,8 @@ def row_to_dict(row) -> dict:
         "error": row[4],
         "chunk_count": row[5],
         "indexed_at": row[6].isoformat() if row[6] else None,
+        "commit_sha": row[7],
+        "last_sync": row[8],
     }
 
 
@@ -109,6 +118,68 @@ def start_indexing_in_thread(repo: dict) -> None:
     threading.Thread(
         target=ingest.index_repo, args=(repo["id"], repo["url"]), daemon=True
     ).start()
+
+
+def claim_refresh(repo_id: int) -> tuple[dict, str]:
+    """Mark a repo as being refreshed and say which job to run.
+
+    The status change is a single conditional UPDATE, so two clicks (or a
+    click and an agent's refresh_repo call) can't start two jobs on the same
+    repo: only the first one matches the WHERE clause.
+
+    - ready  -> syncing: incremental refresh; searches keep working meanwhile.
+    - failed -> pending: the first index never finished, so retry it in full.
+    Returns (repo, job) where job is "refresh" or "index".
+    """
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"""UPDATE repos
+                SET status = CASE WHEN status = 'ready' THEN 'syncing' ELSE 'pending' END
+                WHERE id = %s AND status IN ('ready', 'failed')
+                RETURNING {REPO_COLUMNS}""",
+            (repo_id,),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if row is None:
+        current = get_repo(repo_id)  # raises 404 if it doesn't exist
+        raise RepoError(
+            f"Repo is busy (status: {current['status']}); try again when it finishes", 409
+        )
+    repo = row_to_dict(row)
+    return repo, ("refresh" if repo["status"] == "syncing" else "index")
+
+
+def recover_interrupted_jobs() -> None:
+    """Called at startup. Indexing jobs run inside the server process, so a
+    restart kills any that were in flight and their status would otherwise
+    say "syncing" or "embedding" forever. A refresh that died never committed
+    its swap, so the old index is intact: back to ready. A first index that
+    died has nothing usable: mark it failed so Refresh can retry it."""
+    conn = get_conn()
+    try:
+        conn.execute("UPDATE repos SET status = 'ready' WHERE status = 'syncing'")
+        conn.execute(
+            "UPDATE repos SET status = 'failed', error = 'Interrupted by a server restart; "
+            "click Refresh to retry' WHERE status = ANY(%s)",
+            (list(INDEXING),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def run_job(repo: dict, job: str) -> None:
+    fn = ingest.refresh_repo if job == "refresh" else ingest.index_repo
+    fn(repo["id"], repo["url"])
+
+
+def start_refresh_in_thread(repo_id: int) -> dict:
+    repo, job = claim_refresh(repo_id)
+    threading.Thread(target=run_job, args=(repo, job), daemon=True).start()
+    return repo
 
 
 def list_repos() -> list[dict]:
@@ -152,7 +223,7 @@ def resolve_repo(ref: str | int) -> dict:
     ]
     if not matches:
         raise RepoError(f"No indexed repo matches '{text}'. Use list_repos to see what exists.", 404)
-    ready = [r for r in matches if r["status"] == "ready"]
+    ready = [r for r in matches if r["status"] in SEARCHABLE]
     return (ready or matches)[0]
 
 
@@ -167,7 +238,7 @@ def _to_source(c: retrieval.RetrievedChunk) -> dict:
 
 
 def _require_ready(repo: dict) -> None:
-    if repo["status"] != "ready":
+    if repo["status"] not in SEARCHABLE:
         detail = f" ({repo['error']})" if repo["status"] == "failed" and repo["error"] else ""
         raise RepoError(f"Repo is not ready yet (status: {repo['status']}){detail}", 409)
 
