@@ -103,6 +103,7 @@ def test_tools_are_advertised():
         "get_repo",
         "search_code",
         "ask_codebase",
+        "refresh_repo",
     }
 
 
