@@ -37,6 +37,29 @@ CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
 -- corpora the difference is small, but HNSW is the safer default.
 CREATE INDEX IF NOT EXISTS idx_chunks_embedding
     ON chunks USING hnsw (embedding vector_cosine_ops);
+
+-- Incremental sync (added 2026-12). ADD COLUMN IF NOT EXISTS makes this a
+-- safe in-place migration for databases created before it existed.
+--   repos.commit_sha: the commit the index reflects; lets a refresh skip the
+--     clone entirely when the remote HEAD hasn't moved.
+--   repos.last_sync: what the last refresh did (files added/changed/removed,
+--     chunks embedded vs reused), shown in the UI and to MCP clients.
+--   chunks.content_hash: sha256 of exactly what was embedded, so a refresh
+--     can reuse a stored vector instead of paying to embed the same text again.
+--   repo_files: sha256 of every indexed file, which is how a refresh knows
+--     which files changed without re-reading the old ones.
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS commit_sha TEXT;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS last_sync JSONB;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS content_hash TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_chunks_repo_hash ON chunks(repo_id, content_hash);
+
+CREATE TABLE IF NOT EXISTS repo_files (
+    repo_id BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (repo_id, file_path)
+);
 """
 
 

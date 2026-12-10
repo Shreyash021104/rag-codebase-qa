@@ -16,6 +16,7 @@ from .mcp_server import build_http_app, mcp
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_schema()
+    repos.recover_interrupted_jobs()
     # The MCP transport keeps a task group for in-flight requests; it has to
     # be running for /mcp to answer. Its session manager can only run once,
     # so each startup builds a fresh transport app and swaps it in behind
@@ -66,6 +67,17 @@ def get_repo(repo_id: int):
         return repos.get_repo(repo_id)
     except repos.RepoError as exc:
         raise _http_error(exc) from None
+
+
+@app.post("/api/repos/{repo_id}/refresh", status_code=202)
+def refresh_repo(repo_id: int, background: BackgroundTasks):
+    """Pull the latest commit and re-index only what changed."""
+    try:
+        repo, job = repos.claim_refresh(repo_id)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+    background.add_task(repos.run_job, repo, job)
+    return repo
 
 
 @app.post("/api/repos/{repo_id}/ask")

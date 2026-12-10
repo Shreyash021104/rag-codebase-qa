@@ -98,6 +98,18 @@ jobs:
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"holi","query":"how does the page render","limit":3}}}')
           echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:600]); assert 'result(s) from holi' in t, t"
 
+      - name: Refresh it; an unchanged remote must be detected without re-indexing
+        run: |
+          curl -sf -X POST http://localhost:8000/api/repos/1/refresh
+          for i in $(seq 1 30); do
+            body=$(curl -sf http://localhost:8000/api/repos/1)
+            status=$(echo "$body" | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])")
+            [ "$status" = "ready" ] && break
+            sleep 2
+          done
+          echo "$body"
+          echo "$body" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ready', d; assert d['last_sync']['result']=='up_to_date', d['last_sync']; assert d['commit_sha'], d"
+
       - name: Tear down
         if: always()
         run: docker compose down -v
