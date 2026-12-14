@@ -104,6 +104,8 @@ def test_tools_are_advertised():
         "search_code",
         "ask_codebase",
         "refresh_repo",
+        "read_file",
+        "list_files",
     }
 
 
