@@ -89,6 +89,40 @@
   }
   .cmd button { padding: 6px 12px; font-size: 13px; background: var(--border); color: var(--text); }
   .tools { font: 12.5px/1.7 var(--mono); color: var(--text-dim); }
+  button.link {
+    background: none; color: var(--text-dim); padding: 0; font: 12px system-ui, sans-serif;
+    font-weight: 400; border-bottom: 1px dotted currentColor; border-radius: 0;
+  }
+  button.link:hover { color: var(--accent); }
+  .browse { margin-top: 14px; }
+  .browse summary { cursor: pointer; color: var(--text-dim); font-size: 13.5px; }
+  .browse form { margin-top: 10px; }
+  #file-list { margin-top: 8px; max-height: 260px; overflow-y: auto; font: 12.5px/1.8 var(--mono); }
+  #file-list button.link { font: 12.5px/1.8 var(--mono); color: var(--accent); border: none; }
+  #file-list .n { color: var(--text-dim); margin-left: 8px; }
+  dialog#viewer {
+    width: min(1100px, 96vw); height: min(88vh, 900px); padding: 0;
+    background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  }
+  dialog#viewer::backdrop { background: rgba(0,0,0,.6); }
+  .viewer { display: flex; flex-direction: column; height: 100%; }
+  .viewer header {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+  }
+  .viewer header .path { font: 600 13.5px var(--mono); word-break: break-all; }
+  .viewer header .info { color: var(--text-dim); font: 12px var(--mono); }
+  .viewer header .grow { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .viewer header button { padding: 5px 11px; font-size: 13px; }
+  .viewer .code { flex: 1; overflow: auto; font: 12.5px/1.55 var(--mono); }
+  .viewer .ln { display: flex; white-space: pre; }
+  .viewer .ln .no {
+    flex: none; width: 5ch; padding-right: 12px; text-align: right;
+    color: var(--text-dim); user-select: none;
+  }
+  .viewer .ln.hit { background: rgba(122,162,247,.16); }
+  .viewer .ln.hit .no { color: var(--accent); }
+  .viewer .more { padding: 8px 14px; }
 </style>
 </head>
 <body>
@@ -113,7 +147,7 @@
       <p>Cursor (<code>.cursor/mcp.json</code>) or VS Code (<code>.vscode/mcp.json</code>: rename <code>mcpServers</code> to <code>servers</code> and add <code>"type": "http"</code>):</p>
       <div class="cmd"><pre id="cmd-json"></pre><button type="button" data-copy="cmd-json">Copy</button></div>
       <p>Tools the agent gets:</p>
-      <div class="tools">search_code(repo, query) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; refresh_repo(repo) &middot; get_repo(repo) &middot; list_repos()</div>
+      <div class="tools">search_code(repo, query) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; read_file(repo, path, start_line, end_line) &middot; list_files(repo, pattern) &middot; refresh_repo(repo) &middot; get_repo(repo) &middot; list_repos()</div>
     </details>
   </div>
 
@@ -124,8 +158,30 @@
       <button type="button" id="stop-btn" class="secondary" hidden>Stop</button>
     </form>
     <div id="result"></div>
+    <details class="browse" id="browse">
+      <summary>Browse files</summary>
+      <form class="row" id="files-form">
+        <input type="text" id="file-pattern" placeholder='glob, e.g. "*.py" or "src/**" (empty = all)'>
+        <button type="submit" class="secondary">Find</button>
+      </form>
+      <div id="file-list"></div>
+    </details>
   </div>
 </div>
+
+<dialog id="viewer">
+  <div class="viewer">
+    <header>
+      <span class="path" id="v-path"></span>
+      <span class="info" id="v-info"></span>
+      <span class="grow">
+        <a class="permalink" id="v-host" target="_blank" rel="noopener noreferrer">view on host</a>
+        <button type="button" class="secondary" id="v-close">Close</button>
+      </span>
+    </header>
+    <div class="code" id="v-code"></div>
+  </div>
+</dialog>
 
 <script>
 const $ = (sel) => document.querySelector(sel);
@@ -301,7 +357,7 @@ function renderSources(sources) {
   return sources.map((s, i) => `
     <details class="source" id="${sourceId(i)}">
       <summary>${escapeHtml(s.file_path)}:${s.start_line}-${s.end_line}${s.symbol ? ` <span class="sym">${escapeHtml(s.symbol)}</span>` : ""}${
-        s.url ? `<a class="permalink" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="Open these lines at the indexed commit">view on host</a>` : ""}</summary>
+        s.url ? `<a class="permalink" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="Open these lines at the indexed commit">view on host</a>` : ""}<button type="button" class="link" data-open="${i}" title="Read the whole file here, at the indexed commit"${s.url ? "" : ' style="margin-left:auto"'}>open file</button></summary>
       <pre>${escapeHtml(s.content)}</pre>
     </details>`).join("");
 }
@@ -314,7 +370,115 @@ function metaLine(sourcesData, done) {
   return parts.join(" · ");
 }
 
+// ---------- file viewer ----------
+// Reads come from /api/repos/{id}/file, which serves the file as it was at
+// the indexed commit (the same text the answer was built from), at most 500
+// lines per request. A window is loaded around the cited lines, and
+// "Show earlier/later lines" pages through the rest.
+const viewer = { repo: null, path: null, hit: null, first: 0, last: 0, total: 0 };
+
+function lineHtml(no, text) {
+  const hit = viewer.hit && no >= viewer.hit[0] && no <= viewer.hit[1];
+  return `<div class="ln${hit ? " hit" : ""}" id="L${no}"><span class="no">${no}</span><span>${escapeHtml(text)}</span></div>`;
+}
+
+async function fetchLines(start, end) {
+  const q = new URLSearchParams({ path: viewer.path, start });
+  if (end) q.set("end", end);
+  return api(`/api/repos/${viewer.repo}/file?${q}`);
+}
+
+function renderViewer() {
+  const code = $("#v-code");
+  const before = viewer.first > 1
+    ? `<div class="more"><button type="button" class="link" id="v-earlier">Show earlier lines (1-${viewer.first - 1})</button></div>` : "";
+  const after = viewer.last < viewer.total
+    ? `<div class="more"><button type="button" class="link" id="v-later">Show later lines (${viewer.last + 1}-${viewer.total})</button></div>` : "";
+  code.innerHTML = before + viewer.lines.map((t, i) => lineHtml(viewer.first + i, t)).join("") + after;
+  const range = viewer.hit ? ` · cited lines ${viewer.hit[0]}-${viewer.hit[1]} highlighted` : "";
+  $("#v-info").textContent = `${viewer.total} lines${viewer.commit ? " @ " + viewer.commit.slice(0, 7) : ""}${range}`;
+  const e = $("#v-earlier"), l = $("#v-later");
+  if (e) e.onclick = () => loadMore("earlier");
+  if (l) l.onclick = () => loadMore("later");
+}
+
+async function loadMore(dir) {
+  try {
+    if (dir === "earlier") {
+      const start = Math.max(1, viewer.first - 500);
+      const f = await fetchLines(start, viewer.first - 1);
+      viewer.lines = f.content.split("\n").concat(viewer.lines);
+      viewer.first = start;
+    } else {
+      const f = await fetchLines(viewer.last + 1);
+      viewer.lines = viewer.lines.concat(f.content.split("\n"));
+      viewer.last = f.end_line;
+    }
+    renderViewer();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function openFile(repoId, path, hit, hostUrl) {
+  Object.assign(viewer, { repo: repoId, path, hit: hit || null });
+  $("#v-path").textContent = path;
+  $("#v-info").textContent = "loading…";
+  $("#v-code").innerHTML = "";
+  $("#v-host").hidden = true;
+  if (!$("#viewer").open) $("#viewer").showModal();
+  try {
+    // Start a little above the cited lines so the reader sees the context.
+    const start = hit ? Math.max(1, hit[0] - 60) : 1;
+    const f = await fetchLines(start);
+    Object.assign(viewer, {
+      first: f.start_line || 1, last: f.end_line, total: f.total_lines,
+      commit: f.commit, lines: f.total_lines ? f.content.split("\n") : [],
+    });
+    renderViewer();
+    if (f.url) {
+      const h = $("#v-host");
+      // From a source: the host link for exactly the cited lines. From the
+      // file browser: the whole file (drop the line anchor).
+      h.href = hostUrl || f.url.replace(/#.*$/, "");
+      h.hidden = false;
+    }
+    if (hit) document.getElementById(`L${hit[0]}`)?.scrollIntoView({ block: "center" });
+  } catch (err) {
+    $("#v-info").textContent = "";
+    $("#v-code").innerHTML = `<p class="notice error" style="padding:0 14px">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+$("#v-close").onclick = () => $("#viewer").close();
+$("#viewer").addEventListener("click", (e) => { if (e.target.id === "viewer") $("#viewer").close(); });
+
+$("#files-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = new URLSearchParams({ pattern: $("#file-pattern").value, limit: 500 });
+  try {
+    const res = await api(`/api/repos/${selectedRepo}/files?${q}`);
+    const more = res.truncated ? `<p class="notice">Showing ${res.files.length} of ${res.total}; narrow the pattern.</p>` : "";
+    $("#file-list").innerHTML = (res.files.length
+      ? res.files.map((f) => `<div><button type="button" class="link" data-path="${escapeHtml(f.path)}">${escapeHtml(f.path)}</button>${f.lines != null ? `<span class="n">${f.lines} lines</span>` : ""}</div>`).join("")
+      : `<p class="notice">No indexed files match.</p>`) + more;
+  } catch (err) {
+    $("#file-list").innerHTML = `<p class="notice error">${escapeHtml(err.message)}</p>`;
+  }
+};
+$("#file-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-path]");
+  if (b) openFile(selectedRepo, b.dataset.path);
+});
+
 $("#result").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-open]");
+  if (open) {
+    e.preventDefault();
+    const s = currentSources[Number(open.dataset.open)];
+    openFile(selectedRepo, s.file_path, [s.start_line, s.end_line], s.url);
+    return;
+  }
   const a = e.target.closest("a.cite");
   if (!a) return;
   e.preventDefault();

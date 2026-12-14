@@ -6,6 +6,7 @@ indexing, look repos up, and answer a question. Keeping that logic here means
 a fix (say, to URL validation) can't land in one door and miss the other.
 """
 
+import fnmatch
 import logging
 import threading
 import time
@@ -358,4 +359,122 @@ def _ask_events(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
         "usage": usage or None,
         "first_token_ms": first_token_ms,
         "total_ms": ms(),
+    }
+
+
+# ---------- reading files (MCP read_file / list_files, web UI file viewer) ----------
+
+# Most lines one read returns. An agent that asks for a whole 5,000-line file
+# would otherwise flood its own context window; it can page with start_line.
+# 500 matches what Sourcebot's read_file allows per call.
+MAX_READ_LINES = 500
+MAX_LIST_FILES = 500
+
+
+def list_files(repo: dict, pattern: str | None = None, limit: int = 200) -> dict:
+    """Indexed file paths with their line counts, optionally filtered by a
+    glob ("*.py", "src/**/test_*"). Matching is on the whole path, and a
+    pattern with no "/" also matches the file name alone, so "*.py" finds
+    Python files at any depth."""
+    _require_ready(repo)
+    pattern = (pattern or "").strip()
+    limit = max(1, min(int(limit), MAX_LIST_FILES))
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT file_path, line_count FROM repo_files WHERE repo_id = %s ORDER BY file_path",
+            (repo["id"],),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    def matches(path: str) -> bool:
+        if not pattern:
+            return True
+        if fnmatch.fnmatchcase(path, pattern):
+            return True
+        return "/" not in pattern and fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern)
+
+    hits = [{"path": r[0], "lines": r[1]} for r in rows if matches(r[0])]
+    return {
+        "repo": repo["name"],
+        "commit": repo.get("commit_sha"),
+        "pattern": pattern or None,
+        "total": len(hits),
+        "truncated": len(hits) > limit,
+        "files": hits[:limit],
+    }
+
+
+def read_file(
+    repo: dict, path: str, start_line: int | None = None, end_line: int | None = None
+) -> dict:
+    """Lines start_line..end_line (1-indexed, inclusive) of an indexed file,
+    exactly as it was at the indexed commit.
+
+    Reads come from the database, never the filesystem, so a path like
+    "../../etc/passwd" is just a file name that isn't indexed. At most
+    MAX_READ_LINES lines come back; `truncated` and `next_start_line` tell
+    the caller how to read on.
+    """
+    _require_ready(repo)
+    path = (path or "").strip().lstrip("/").removeprefix("./")
+    if not path:
+        raise RepoError("Path must not be empty")
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT content, line_count FROM repo_files WHERE repo_id = %s AND file_path = %s",
+            (repo["id"], path),
+        ).fetchone()
+        suggestions = []
+        if row is None:
+            name = path.rsplit("/", 1)[-1]
+            suggestions = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT file_path FROM repo_files WHERE repo_id = %s "
+                    "AND (file_path = %s OR file_path LIKE %s) ORDER BY length(file_path) LIMIT 5",
+                    (repo["id"], name, "%/" + name.replace("%", r"\%").replace("_", r"\_")),
+                ).fetchall()
+            ]
+    finally:
+        conn.close()
+    if row is None:
+        hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else (
+            " Use list_files to see indexed paths."
+        )
+        raise RepoError(f"File '{path}' is not in the index of {repo['name']}.{hint}", 404)
+    content, _ = row
+    if content is None:
+        raise RepoError(
+            "This repo was indexed before file text was stored. Refresh it once "
+            "(Refresh button or refresh_repo) to enable reading files.",
+            409,
+        )
+    lines = content.splitlines()
+    total = len(lines)
+    start = 1 if start_line is None else int(start_line)
+    if start < 1:
+        raise RepoError("start_line must be 1 or more")
+    if total and start > total:
+        raise RepoError(f"start_line {start} is past the end of {path} ({total} lines)")
+    end = total if end_line is None else int(end_line)
+    if total == 0:
+        end = 0
+    elif end < start:
+        raise RepoError("end_line must not be before start_line")
+    end = min(end, total, start + MAX_READ_LINES - 1)
+    truncated = end < total and (end_line is None or end < int(end_line))
+    return {
+        "repo": repo["name"],
+        "path": path,
+        "commit": repo.get("commit_sha"),
+        "start_line": start if total else 0,
+        "end_line": end,
+        "total_lines": total,
+        "truncated": truncated,
+        "next_start_line": end + 1 if truncated else None,
+        "content": "\n".join(lines[start - 1 : end]),
+        "url": source_url(repo["url"], repo.get("commit_sha"), path, max(start, 1), max(end, 1)),
     }

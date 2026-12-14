@@ -2,7 +2,7 @@ import hmac
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -86,6 +86,29 @@ def ask(repo_id: int, body: AskRequest):
     try:
         repo = repos.get_repo(repo_id)
         return repos.ask(repo, body.question).to_dict()
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+
+
+@app.get("/api/repos/{repo_id}/files")
+def list_files(repo_id: int, pattern: str = "", limit: int = Query(200, ge=1, le=500)):
+    """Indexed file paths with line counts, optionally filtered by a glob."""
+    try:
+        return repos.list_files(repos.get_repo(repo_id), pattern, limit)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+
+
+@app.get("/api/repos/{repo_id}/file")
+def read_file(
+    repo_id: int,
+    path: str,
+    start: int | None = Query(None, ge=1),
+    end: int | None = Query(None, ge=1),
+):
+    """Lines of one indexed file at the indexed commit (at most 500 per call)."""
+    try:
+        return repos.read_file(repos.get_repo(repo_id), path, start, end)
     except repos.RepoError as exc:
         raise _http_error(exc) from None
 
