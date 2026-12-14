@@ -60,6 +60,15 @@ CREATE TABLE IF NOT EXISTS repo_files (
     sha256 TEXT NOT NULL,
     PRIMARY KEY (repo_id, file_path)
 );
+
+-- File reading (added 2026-12-15). The full text of every indexed file, so
+-- an agent (MCP read_file) or a person (the web UI's file viewer) can read
+-- the code around a search hit at exactly the indexed commit, without a
+-- re-clone. Chunks alone cannot do this: in pallets/click 5% of lines (blank lines,
+-- comments between top-level definitions) belong to no chunk.
+-- NULL for rows written before this existed; the next refresh fills them in.
+ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS content TEXT;
+ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS line_count INT;
 """
 
 

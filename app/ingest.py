@@ -126,6 +126,13 @@ def file_hash(source: str) -> str:
     return hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest()
 
 
+def _file_text(source: str) -> tuple[str, int]:
+    """What gets stored for read_file: the text (NUL bytes dropped, since
+    Postgres TEXT can't hold them) and its line count."""
+    text = source.replace("\x00", "")
+    return text, len(text.splitlines())
+
+
 def chunk_repo(root: str, rel_paths: list[str]) -> list[Chunk]:
     all_chunks: list[Chunk] = []
     for rel, source in read_files(root, rel_paths).items():
@@ -243,7 +250,13 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
             row = conn.execute("SELECT commit_sha FROM repos WHERE id = %s", (repo_id,)).fetchone()
             known = row[0] if row else None
             head = remote_head(url)
-            if known and head and head == known:
+            # Repos indexed before file text was stored still need one clone
+            # to fill it in, even when the remote hasn't moved.
+            missing_text = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM repo_files WHERE repo_id = %s AND content IS NULL)",
+                (repo_id,),
+            ).fetchone()[0]
+            if known and head and head == known and not missing_text:
                 stats = {"result": "up_to_date", "at": _now(), "commit": head,
                          "seconds": round(time.monotonic() - started, 2)}
                 conn.execute(
@@ -333,9 +346,18 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
                 (repo_id, list(new_hashes)),
             )
             cur.executemany(
-                """INSERT INTO repo_files (repo_id, file_path, sha256) VALUES (%s, %s, %s)
-                   ON CONFLICT (repo_id, file_path) DO UPDATE SET sha256 = EXCLUDED.sha256""",
-                [(repo_id, p, new_hashes[p]) for p in diff.to_chunk],
+                """INSERT INTO repo_files (repo_id, file_path, sha256, content, line_count)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (repo_id, file_path) DO UPDATE
+                   SET sha256 = EXCLUDED.sha256, content = EXCLUDED.content,
+                       line_count = EXCLUDED.line_count""",
+                [(repo_id, p, new_hashes[p], *_file_text(sources[p])) for p in diff.to_chunk],
+            )
+            # Unchanged files indexed before file text was stored: fill it in.
+            cur.executemany(
+                """UPDATE repo_files SET content = %s, line_count = %s
+                   WHERE repo_id = %s AND file_path = %s AND content IS NULL""",
+                [(*_file_text(sources[p]), repo_id, p) for p in diff.unchanged],
             )
         total = conn.execute(
             "SELECT count(*) FROM chunks WHERE repo_id = %s", (repo_id,)
