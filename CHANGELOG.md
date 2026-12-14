@@ -7,6 +7,16 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Read whole files, not just excerpts. Each source in the web UI has **open file**: the
+  full file at the indexed commit, line numbers, cited lines highlighted, paging for big
+  files. **Browse files** finds any indexed file by glob.
+- MCP tools `read_file(repo, path, start_line, end_line)` (up to 500 lines per call,
+  says where to continue) and `list_files(repo, pattern)`.
+- REST endpoints `GET /api/repos/{id}/file` and `GET /api/repos/{id}/files`.
+- MCP tool annotations: read-only tools are marked `readOnlyHint`, index and refresh are
+  marked non-destructive.
+- File text is stored per indexed file (`repo_files.content`, `line_count`). Older
+  databases migrate in place; their next refresh fills the text in without re-embedding.
 - Streaming answers in the web UI. Sources appear as soon as retrieval finishes, then
   the answer streams in word by word (Claude or Groq). A Stop button ends the answer and
   closes the LLM request. New endpoint `POST /api/repos/{id}/ask/stream` (server-sent

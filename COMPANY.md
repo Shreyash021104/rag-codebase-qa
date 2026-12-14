@@ -23,7 +23,7 @@ local, free, and without sending code to a new SaaS.
 | Product | What it is | How we differ |
 |---|---|---|
 | [DeepWiki MCP](https://docs.devin.ai/work-with-devin/deepwiki-mcp) (Cognition) | Free, hosted, no-auth MCP server at `mcp.deepwiki.com/mcp`. Tools: `read_wiki_structure`, `read_wiki_contents`, `ask_wiki_question`. Public repos only; private needs a Devin account. | Runs on your machine; indexes on demand; raw hybrid code search instead of a generated wiki. |
-| [Sourcebot](https://docs.sourcebot.dev/docs/more/mcp-server) | Self-hosted code search platform with an MCP server (`@sourcebot/mcp`, Node 18+). Tools: `search_code`, `list_repos`, `get_file_source`. Only works when self-hosting with auth disabled. | One container plus Postgres, no separate MCP process; semantic plus keyword search fused with RRF. |
+| [Sourcebot](https://docs.sourcebot.dev/docs/more/mcp-server) | Self-hosted code search platform with an MCP server (`@sourcebot/mcp`, Node 18+). Tools (re-read 2026-12-15): `grep`, `glob`, `list_tree`, `read_file` (max 500 lines), `list_repos` and git history tools. 2026-12-09 reading: only works when self-hosting with auth disabled (not re-checked). | One container plus Postgres, no separate MCP process; semantic plus keyword search fused with RRF; both now offer line-range file reads. |
 | Greptile | Hosted codebase-understanding API; MCP access is via community wrappers (for example `sosacrazy126/greptile-mcp`), not verified as first-party. | Free and local; no account. |
 
 ## Business model
@@ -34,18 +34,18 @@ free tier or Anthropic key for prose answers in the web UI. Possible later: a ho
 instance for teams with private-repo support (not decided; would need auth and per-user
 isolation first).
 
-## Executive status (updated 2026-12-14)
+## Executive status (updated 2026-12-15)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | Web UI answers now stream with checkable sources; MCP + refresh in place | 0 stars; no launch yet |
-| CPO | Citations clickable; every source links to the exact lines at the indexed commit | Agents still can't read around a hit (`get_file` missing) |
-| CTO | 62 tests (was 45); both providers' streaming tested through fake SDKs; LLM request closes on Stop | Chunker mislabels import blocks; refresh is manual only |
-| CISO | Actions pinned to commit SHAs; streamed errors carry only the error type | No auth on web UI/REST (localhost by design) |
-| COO | Streaming shipped after two deferrals; CI smoke now streams an answer | No release tag; 9 Dependabot PRs waiting on Shreyash |
-| CMO | LAUNCH.md drafted with quoted community rules | Generic product name; no real LLM demo yet |
-| CFO | UI shows provider-reported tokens and timings per answer | Real tokens per answer and real-model indexing time still not measured by us |
-| GC | No new dependencies; r/LocalLLaMA AI-code rule flagged in LAUNCH.md | No third-party notices in image; no name/trademark search yet |
+| CEO | Agents and people can now read whole files around any hit, not just excerpts | 0 stars; no launch yet |
+| CPO | "open file" viewer with highlighted cited lines; Browse files by glob | Stale indexes: no auto-refresh yet |
+| CTO | 74 tests (was 62); file text stored per file, 5% of lines were in no chunk | Chunker mislabels import blocks |
+| CISO | All 8 MCP tools annotated; reads only from the DB, traversal tested | No auth on web UI/REST (localhost by design) |
+| COO | CI smoke now reads a file over MCP and REST in the composed stack | No release tag; 9 Dependabot PRs waiting on Shreyash |
+| CMO | Comparison table corrected to Sourcebot's current tools | Generic product name; no real LLM demo yet |
+| CFO | Stored text measured: 1.3 MB text, 664 kB on disk for click (chunks: 6.2 MB) | Real-model tokens and indexing time still not measured |
+| GC | No new dependencies this run | No third-party notices in image; no name/trademark search yet |
 
 ## Roadmap (priority order)
 
@@ -53,8 +53,8 @@ isolation first).
 2. [x] Incremental refresh (changed files only, vector reuse) with a Refresh button and MCP `refresh_repo` [CTO] (2026-12-10)
 3. [x] Streaming answers (SSE) in the web UI and API, clickable citations, commit-pinned source links [COO/CPO] (2026-12-14)
 4. [x] LAUNCH.md drafts (Show HN, 2 subreddits, X, LinkedIn) per social post rules [CMO] (2026-12-14)
-5. [ ] `get_file(repo, path, start, end)` MCP tool so agents can read around a hit (needs stored file text) [CPO/CTO] (first in line)
-6. [ ] Auto-refresh: re-check the commit when a repo is searched and its last sync is older than N hours (the pattern Context7 uses) [CPO/CTO]
+5. [x] Read whole files: MCP `read_file`/`list_files`, REST endpoints, UI file viewer and Browse files, MCP tool annotations [CTO/CPO] (2026-12-15)
+6. [ ] Auto-refresh: re-check the commit when a repo is searched and its last sync is older than N hours (the pattern Context7 uses) [CPO/CTO] (first in line)
 7. [ ] Fix chunker symbol names for import/export blocks, re-run eval, publish numbers [CTO]
 8. [ ] Measure real cost: indexing time and RAM for 3 repo sizes with the real model, tokens per answer (the UI now shows tokens per answer; needs a run with a key) [CFO]
 9. [ ] First semver release v0.1.0 (CHANGELOG.md now exists) [COO]
@@ -72,7 +72,7 @@ isolation first).
 - [x] Repo public [CEO]
 - [ ] CI green on every PR (green on #3; keep it) [CTO/COO]
 - [ ] One-command quick start on a clean machine with a free no-key path (exists; needs a timed clean-machine check) [CPO/COO]
-- [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; streaming section and screenshot added; needs a real-model demo with an LLM answer) [CPO/CMO]
+- [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; file viewer section and screenshot added, Sourcebot row corrected 2026-12-15; needs a real-model demo with an LLM answer) [CPO/CMO]
 - [x] SECURITY.md, Dependabot, least-privilege CI, no secrets, known vulns fixed (Dependabot's first pass ran 2026-12-09; its PRs wait on Shreyash) [CISO]
 - [x] Branch protection on main: CI checks only, no required reviews (verified 2026-12-14: required check `test`, strict, 0 approvals) [CISO/COO]
 - [ ] CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue/PR templates, 3-5 good first issues (CONTRIBUTING and templates done; CoC and issues missing) [COO/CMO]
@@ -106,6 +106,10 @@ Not launch ready.
 - r/selfhosted rules (wiki mirror): https://axebps-redlib.hf.space/r/selfhosted/wiki/rules (read 2026-12-14)
 - r/LocalLLaMA rules (wiki mirror): https://r.datuan.dev/r/LocalLLaMA/wiki/index (read 2026-12-14)
 - awesome-mcp-servers section headings: https://github.com/punkpeye/awesome-mcp-servers (cloned 2026-12-14)
+- Sourcebot MCP tools now (`grep`, `glob`, `list_tree`, `read_file` with `offset`/`limit`, max 500 lines): https://docs.sourcebot.dev/docs/mcp/tools/repositories-and-git.md and https://docs.sourcebot.dev/docs/mcp/tools/code-search.md (read 2026-12-15)
+- Sourcebot `GET /api/source` (repo, path, ref; no line range): https://docs.sourcebot.dev/api-reference/git/get-file-contents (read 2026-12-15)
+- searchfox-mcp `get_file` (repo, path only): https://glama.ai/mcp/servers/canova/searchfox-mcp/tools/get_file (read 2026-12-15)
+- MCP tool annotations (`readOnlyHint` etc., hints only, defaults cautious): https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/ (read 2026-12-15)
 - Context7 library freshness (on-request check, 1 to 45 day thresholds, manual refresh): https://context7.com/docs/library-updates (read 2026-12-10)
 - Sourcegraph repo update frequency (polls, 45 s to 8 h): https://sourcegraph.com/docs/admin/repo/update-frequency (read 2026-12-10)
 - DeepWiki docs (no refresh interval stated; "regenerate your wiki"): https://docs.devin.ai/de/work-with-devin/deepwiki.md (read 2026-12-10)
@@ -127,3 +131,8 @@ Not launch ready.
   and Groq, Stop closes the LLM request), clickable citations and commit-pinned source
   links (UI, API and MCP), bundled with LAUNCH.md and SHA-pinned actions. CTO (`get_file`)
   deferred and is first next. Minutes: [meetings/2026-12-14-1210.md](meetings/2026-12-14-1210.md).
+- **2026-12-15 04:10 IST:** Fourth meeting. Shipped whole-file reading: MCP `read_file`
+  and `list_files`, REST endpoints, an "open file" viewer with highlighted cited lines and
+  a Browse files finder, backed by stored file text (old DBs backfill on refresh without
+  re-embedding). Bundled MCP tool annotations and a CI smoke step. COO (release) and CPO
+  (auto-refresh) deferred; auto-refresh is first next. Minutes: [meetings/2026-12-15-0410.md](meetings/2026-12-15-0410.md).

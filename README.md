@@ -57,10 +57,16 @@ Tools the agent gets:
 | Tool | What it does |
 |---|---|
 | `search_code(repo, query, limit=8)` | Hybrid search (vectors + identifier-aware BM25), ranked excerpts with `file:line` citations. **No LLM key needed**: your agent is the LLM. |
+| `read_file(repo, path, start_line=1, end_line=None)` | The file's lines at the indexed commit, numbered, up to 500 per call, with the `start_line` to read on. Lets the agent see the whole function, the imports and the callers around a hit. |
+| `list_files(repo, pattern="")` | Indexed paths with line counts, filtered by a glob (`*.py`, `src/**`). |
 | `ask_codebase(repo, question)` | Prose answer with citations, if this server has a Groq/Anthropic key; otherwise the excerpts. |
 | `index_repo(url)` | Starts indexing a public repo in the background. Reuses an existing index of the same URL. |
 | `refresh_repo(repo)` | Pulls the latest commit and re-indexes only the files that changed. Search keeps working meanwhile. |
 | `get_repo(repo)` / `list_repos()` | Indexing status, the indexed commit, what the last refresh changed, and what is available. |
+
+Read-only tools (`search_code`, `read_file`, `list_files`, `get_repo`, `list_repos`)
+carry the MCP `readOnlyHint` annotation, so clients that trust this server can run them
+without asking each time.
 
 `repo` can be an id, a name (`flask`), `owner/name` (`pallets/flask`) or the URL. A
 real session against this repo's sister project (code excerpts trimmed; recorded in a
@@ -82,6 +88,43 @@ mode: `python -m app.mcp_server` (needs `DATABASE_URL`).
 **Exposing it beyond localhost?** Set `MCP_AUTH_TOKEN` (clients then send
 `Authorization: Bearer <token>`; in Claude Code add `--header "Authorization: Bearer ..."`)
 and add your hostname to `MCP_ALLOWED_HOSTS`. See [SECURITY.md](SECURITY.md).
+
+## Read the code around a hit
+
+A search result is an excerpt. Often the answer is ten lines above it (the imports, the
+class it belongs to) or in the caller below it. So the server keeps the full text of
+every indexed file, exactly as it was at the indexed commit, and serves it three ways:
+
+- **Web UI:** every source has **open file**. It opens the whole file with line numbers,
+  the cited lines highlighted and scrolled into view, and "Show earlier/later lines" to
+  page through big files. **Browse files** under the question box finds any indexed file
+  by glob.
+- **MCP:** `read_file(repo, path, start_line, end_line)` and `list_files(repo, pattern)`.
+- **REST:** `GET /api/repos/{id}/file?path=src/app.py&start=40&end=90` and
+  `GET /api/repos/{id}/files?pattern=*.py`.
+
+<p align="center"><img src="docs/file-viewer.png" alt="The file viewer in the web UI showing src/click/core.py at commit 656c391 with the cited lines 239 to 358 highlighted" width="80%"></p>
+
+```text
+> read_file("pallets/click", "src/click/core.py", start_line=2400)
+src/click/core.py lines 2400-2899 of 4361 (click @ 656c391b60c9)
+https://github.com/pallets/click/blob/656c391b60c93f2cb052967f7e9c66a8d678900d/src/click/core.py#L2400-L2899
+2400
+2401      def format_commands(self, ctx: Context, formatter: HelpFormatter) -> None:
+...
+[truncated at 2899 of 4361 lines; call read_file again with start_line=2900]
+```
+
+Why store the text instead of gluing chunks back together: on pallets/click, 2,018 of
+40,161 lines (5%) are in no chunk at all (blank lines and comments between top-level
+definitions), so a rebuilt file would have holes. Storing it costs 1.3 MB of text for
+145 files (664 kB on disk after Postgres compression) next to 6.2 MB for the chunks
+table. A read takes about 20 ms. Reads come only from the database, so a path like
+`../../etc/passwd` is just a name that is not in the index.
+
+Repos indexed by an older version answer `read_file` with "refresh it once"; that
+refresh clones once to fill the text in, even if the remote has not moved, without
+re-embedding anything.
 
 ## Keep an index fresh: incremental refresh
 
@@ -157,9 +200,11 @@ before the stream starts. The non-streaming `POST /api/repos/{id}/ask` still wor
 | Runs where | Your machine (`docker compose up`) | Hosted by Cognition | Your Sourcebot instance |
 | Which repos | Any public repo on an allowed host, indexed on demand | Public repos only on the free service; private needs a Devin account | Repos configured in Sourcebot |
 | Needs | Docker. No API key for search | Nothing (free, no auth) | Node 18+, a running Sourcebot, and auth disabled on it |
-| Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Code search (`search_code`, `get_file_source`) |
+| Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Regex and glob code search (`grep`, `glob`) |
+| Read a file | `read_file` with a line range, at the indexed commit (500 lines per call) | Wiki pages, not source files | `read_file` with `offset`/`limit` (500 lines max) and a git `ref` |
 
-Facts from each project's own docs, read 2026-12-09. DeepWiki is the easiest if your
+Facts from each project's own docs, read 2026-12-09 (Sourcebot tool list re-read
+2026-12-15). DeepWiki is the easiest if your
 repo is public and you are happy with a hosted service. Sourcebot is a fuller code
 search platform. This project is the small, local option that works offline after the
 first build and adds semantic search on top of keyword search.
