@@ -100,6 +100,17 @@ jobs:
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"holi","query":"how does the page render","limit":3}}}')
           echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:600]); assert 'result(s) from holi' in t, t"
 
+      - name: Read a file around a hit, over MCP and REST
+        run: |
+          H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
+          path=$(curl -sf "http://localhost:8000/api/repos/1/files?limit=1" | python3 -c "import json,sys; print(json.load(sys.stdin)['files'][0]['path'])")
+          echo "first indexed file: $path"
+          out=$(curl -sf -X POST http://localhost:8000/mcp $H \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"read_file\",\"arguments\":{\"repo\":\"holi\",\"path\":\"$path\",\"start_line\":1,\"end_line\":5}}}")
+          echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:600]); assert ' lines 1-' in t, t"
+          curl -sf -G http://localhost:8000/api/repos/1/file --data-urlencode "path=$path" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['total_lines'] > 0 and d['commit'], d; print(d['path'], d['total_lines'], 'lines')"
+
       - name: Stream an answer over server-sent events
         run: |
           body=$(curl -sfN -X POST http://localhost:8000/api/repos/1/ask/stream \
