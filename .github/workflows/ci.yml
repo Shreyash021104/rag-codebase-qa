@@ -6,7 +6,9 @@ on:
   pull_request:
     branches: [main]
 
-# Least privilege: CI only reads the code.
+# Least privilege: CI only reads the code. Actions are pinned to full commit
+# SHAs (OpenSSF Scorecard Pinned-Dependencies); Dependabot updates the SHA
+# and the version comment together.
 permissions:
   contents: read
 
@@ -34,9 +36,9 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rag_codebase
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -58,7 +60,7 @@ jobs:
   docker-compose-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build and start the stack
         run: docker compose up -d --build
@@ -97,6 +99,15 @@ jobs:
           out=$(curl -sf -X POST http://localhost:8000/mcp $H \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"holi","query":"how does the page render","limit":3}}}')
           echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:600]); assert 'result(s) from holi' in t, t"
+
+      - name: Stream an answer over server-sent events
+        run: |
+          body=$(curl -sfN -X POST http://localhost:8000/api/repos/1/ask/stream \
+            -H "Content-Type: application/json" -d '{"question": "how does the page render"}')
+          echo "$body" | head -c 600; echo
+          echo "$body" | grep -q '^event: sources'
+          echo "$body" | grep -q '^event: done'
+          echo "$body" | grep -q '"url": "https://github.com/Shreyash021104/holi/blob/'
 
       - name: Refresh it; an unchanged remote must be detected without re-indexing
         run: |

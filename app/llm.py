@@ -6,11 +6,14 @@ Two interchangeable providers behind one function:
     endpoint — generous free tier, which keeps the whole stack at $0
 
 Provider is auto-detected from which API key is configured (Anthropic wins
-if both are set; override with LLM_PROVIDER=groq). With neither configured,
+if both are set; override with LLM_PROVIDER=groq). Both stream: the web UI
+shows the answer as it is written (stream_answer). With neither configured,
 the API degrades gracefully: it returns the retrieved chunks with citations,
 just without a synthesized prose answer — the whole pipeline stays usable
 and testable with zero API dependency.
 """
+
+from collections.abc import Iterator
 
 from .config import (
     ANTHROPIC_API_KEY,
@@ -21,6 +24,9 @@ from .config import (
     LLM_PROVIDER,
 )
 from .retrieval import RetrievedChunk
+
+# Upper bound on answer length; also the most output tokens one question can cost.
+MAX_ANSWER_TOKENS = 1024
 
 SYSTEM_PROMPT = """You are a codebase Q&A assistant. Answer questions about a \
 repository using ONLY the code excerpts provided. Rules:
@@ -67,32 +73,67 @@ def _user_message(question: str, chunks: list[RetrievedChunk]) -> str:
     )
 
 
-def synthesize_answer(question: str, chunks: list[RetrievedChunk]) -> str:
+def stream_answer(
+    question: str, chunks: list[RetrievedChunk], usage: dict | None = None
+) -> Iterator[str]:
+    """Yield the answer as it is generated, a few characters at a time.
+
+    The provider's HTTP stream lives inside this generator, so if the caller
+    stops iterating (the user pressed Stop or closed the tab, and the server
+    closes the generator), the `with` block exits and the request to the LLM
+    is closed too: no more tokens are generated or billed.
+
+    If `usage` is given, it is filled with token counts once the provider
+    reports them ({"input_tokens": .., "output_tokens": ..}); providers that
+    don't report usage on a stream leave it empty.
+    """
     provider = active_provider()
     if provider == "anthropic":
         import anthropic
 
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        response = client.messages.create(
+        with client.messages.stream(
             model=ANTHROPIC_MODEL,
-            max_tokens=1024,
+            max_tokens=MAX_ANSWER_TOKENS,
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": _user_message(question, chunks)}],
-        )
-        return "".join(block.text for block in response.content if block.type == "text")
+        ) as stream:
+            yield from stream.text_stream
+            if usage is not None:
+                final = stream.get_final_message()
+                usage["input_tokens"] = final.usage.input_tokens
+                usage["output_tokens"] = final.usage.output_tokens
+        return
 
     if provider == "groq":
         from openai import OpenAI
 
         client = OpenAI(api_key=GROQ_API_KEY, base_url=GROQ_BASE_URL)
-        response = client.chat.completions.create(
+        stream = client.chat.completions.create(
             model=GROQ_MODEL,
-            max_tokens=1024,
+            max_tokens=MAX_ANSWER_TOKENS,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": _user_message(question, chunks)},
             ],
+            stream=True,
+            stream_options={"include_usage": True},
         )
-        return response.choices[0].message.content or ""
+        with stream:
+            for event in stream:
+                if event.choices:
+                    text = event.choices[0].delta.content
+                    if text:
+                        yield text
+                if usage is not None and getattr(event, "usage", None):
+                    usage["input_tokens"] = event.usage.prompt_tokens
+                    usage["output_tokens"] = event.usage.completion_tokens
+        return
 
     raise RuntimeError("No LLM provider configured")
+
+
+def synthesize_answer(question: str, chunks: list[RetrievedChunk]) -> str:
+    """The whole answer at once (used by the MCP ask_codebase tool, whose
+    callers want one tool result rather than a stream)."""
+    return "".join(stream_answer(question, chunks))

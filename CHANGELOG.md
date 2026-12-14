@@ -7,6 +7,17 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Streaming answers in the web UI. Sources appear as soon as retrieval finishes, then
+  the answer streams in word by word (Claude or Groq). A Stop button ends the answer and
+  closes the LLM request. New endpoint `POST /api/repos/{id}/ask/stream` (server-sent
+  events: `sources`, `token`, `done` or `error`).
+- Citations in answers link to the excerpt they cite.
+- Every source has a link to the cited lines on GitHub, GitLab, Codeberg or Bitbucket,
+  pinned to the indexed commit (`url` on each source in the API, also in MCP
+  `search_code` output).
+- Time to retrieve, time to first word, total time and provider-reported token usage
+  are shown under each answer.
+- LAUNCH.md with draft launch posts (Show HN, r/selfhosted, r/LocalLLaMA, X, LinkedIn).
 - Incremental refresh. A **Refresh** button in the web UI, `POST /api/repos/{id}/refresh`
   and the MCP tool `refresh_repo` pull a repo's latest commit and re-index only the files
   that changed. An unchanged remote is detected with `git ls-remote` without cloning.
@@ -23,6 +34,8 @@ All notable changes to this project. The format follows
   `get_repo`, `list_repos`) with a "Connect your AI agent" panel in the UI (#3).
 
 ### Changed
+- GitHub Actions in CI are pinned to full commit SHAs (OpenSSF Scorecard
+  Pinned-Dependencies). CI's docker smoke test now also streams an answer.
 - Database schema migrates in place on startup (new `repo_files` table, `commit_sha`,
   `last_sync` and `content_hash` columns).
 - `git` never prompts for credentials during clone (`GIT_TERMINAL_PROMPT=0`), so a

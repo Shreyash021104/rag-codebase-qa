@@ -1,8 +1,9 @@
 import hmac
+import json
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
@@ -87,6 +88,45 @@ def ask(repo_id: int, body: AskRequest):
         return repos.ask(repo, body.question).to_dict()
     except repos.RepoError as exc:
         raise _http_error(exc) from None
+
+
+def _sse(event: str, data: dict) -> str:
+    # Server-sent events framing: an event name line, one data line of JSON
+    # (json.dumps never emits raw newlines), and a blank line to end it.
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _sse_stream(events):
+    try:
+        for event, data in events:
+            yield _sse(event, data)
+    finally:
+        # Runs when the client disconnects mid-answer (Stop button, closed
+        # tab): closing the event generator closes the LLM request with it.
+        events.close()
+
+
+@app.post("/api/repos/{repo_id}/ask/stream")
+def ask_stream(repo_id: int, body: AskRequest):
+    """Same answer as /ask, streamed as server-sent events.
+
+    Events: `sources` (retrieved code, sent before the LLM starts), `token`
+    (a piece of the answer), then `done` (timings and token usage) or
+    `error`. Validation errors are normal 4xx JSON responses, because they
+    are raised before the stream starts.
+    """
+    try:
+        repo = repos.get_repo(repo_id)
+        events = repos.ask_stream(repo, body.question)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+    return StreamingResponse(
+        _sse_stream(events),
+        media_type="text/event-stream",
+        # no-transform/X-Accel-Buffering: stop proxies (nginx, some PaaS
+        # routers) from holding the stream back until it ends.
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/")

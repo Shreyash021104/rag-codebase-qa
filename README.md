@@ -114,6 +114,42 @@ embedding time would make the full index slower and the savings larger):
 Databases created by older versions migrate in place on startup; their first refresh
 also reuses existing vectors.
 
+## Answers stream in, and every source links to the exact lines
+
+Ask a question in the web UI and the cited code shows up first, as soon as retrieval
+finishes (tens of milliseconds), while the model is still writing. With an LLM key
+configured, the answer then appears word by word. A **Stop** button ends it early,
+and stopping also closes the request to the LLM, so you stop paying for tokens you
+will not read.
+
+- Citations like `(src/click/core.py:1340)` inside the answer are links: click one and
+  the matching excerpt opens and scrolls into view.
+- Every source has a **view on host** link to those lines on GitHub, GitLab, Codeberg
+  or Bitbucket, pinned to the indexed commit, so the link shows exactly the code the
+  answer was based on even after the repo moves on. MCP `search_code` results carry the
+  same link for your agent to show you.
+- Under the answer: time to retrieve, time to first word, total time, and the input
+  and output token counts the provider reported, so you can see what a question costs.
+
+<p align="center"><img src="docs/streaming-sources.png" alt="The web UI after asking 'how does click parse command line options' with no LLM key: 8 sources retrieved in 17 ms, each with a 'view on host' link" width="80%"></p>
+
+The screenshot is the no-key mode (sources only) on pallets/click, from a sandbox run
+with the stand-in embedder, so ranking there is weaker than with the real model.
+
+The API behind it is `POST /api/repos/{id}/ask/stream` (server-sent events):
+
+```bash
+curl -N -X POST http://localhost:8000/api/repos/1/ask/stream \
+  -H "Content-Type: application/json" -d '{"question": "how are retries handled?"}'
+# event: sources   {"sources": [{"file_path": ..., "url": ...}], "retrieval_ms": 17, ...}
+# event: token     {"text": "Retries are "}          (repeated; only with an LLM key)
+# event: done      {"first_token_ms": ..., "total_ms": ..., "usage": {"input_tokens": ..., "output_tokens": ...}}
+#   or event: error {"message": "..."} if the provider fails mid-answer (sources stay valid)
+```
+
+Bad input (unknown repo, repo not ready, empty question) gets a normal 4xx JSON error
+before the stream starts. The non-streaming `POST /api/repos/{id}/ask` still works.
+
 ### How this compares
 
 | | This project | [DeepWiki MCP](https://docs.devin.ai/work-with-devin/deepwiki-mcp) | [Sourcebot MCP](https://docs.sourcebot.dev/docs/more/mcp-server) |

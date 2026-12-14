@@ -6,13 +6,18 @@ indexing, look repos up, and answer a question. Keeping that logic here means
 a fix (say, to URL validation) can't land in one door and miss the other.
 """
 
+import logging
 import threading
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import ingest, llm, retrieval
 from .config import ALLOWED_GIT_HOSTS
 from .db import get_conn
+
+log = logging.getLogger(__name__)
 
 REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at, commit_sha, last_sync"
 
@@ -227,13 +232,38 @@ def resolve_repo(ref: str | int) -> dict:
     return (ready or matches)[0]
 
 
-def _to_source(c: retrieval.RetrievedChunk) -> dict:
+def source_url(repo_url: str, commit: str | None, path: str, start: int, end: int) -> str | None:
+    """Link to the cited lines on the code host, pinned to the indexed commit.
+
+    Pinning to the commit (not a branch) means the link shows exactly the
+    code the answer was based on, even after the repo moves on. Before the
+    first sync has recorded a commit we fall back to HEAD. Hosts we don't
+    know the URL scheme for get no link (None).
+    """
+    parts = urlsplit(repo_url)
+    host = (parts.hostname or "").lower()
+    base = f"https://{parts.netloc}{parts.path.rstrip('/').removesuffix('.git')}"
+    ref = commit or "HEAD"
+    path = quote(path)
+    if host == "github.com":
+        return f"{base}/blob/{ref}/{path}#L{start}-L{end}"
+    if host == "gitlab.com":
+        return f"{base}/-/blob/{ref}/{path}#L{start}-{end}"
+    if host == "codeberg.org":
+        return f"{base}/src/commit/{ref}/{path}#L{start}-L{end}"
+    if host == "bitbucket.org":
+        return f"{base}/src/{ref}/{path}#lines-{start}:{end}"
+    return None
+
+
+def _to_source(repo: dict, c: retrieval.RetrievedChunk) -> dict:
     return {
         "file_path": c.file_path,
         "start_line": c.start_line,
         "end_line": c.end_line,
         "symbol": c.symbol,
         "content": c.content,
+        "url": source_url(repo["url"], repo.get("commit_sha"), c.file_path, c.start_line, c.end_line),
     }
 
 
@@ -251,7 +281,7 @@ def search(repo: dict, query: str, limit: int | None = None) -> list[dict]:
     chunks = retrieval.search(repo["id"], query)
     if limit is not None:
         chunks = chunks[: max(1, limit)]
-    return [_to_source(c) for c in chunks]
+    return [_to_source(repo, c) for c in chunks]
 
 
 def ask(repo: dict, question: str) -> AskResult:
@@ -260,8 +290,72 @@ def ask(repo: dict, question: str) -> AskResult:
     if not question:
         raise RepoError("Question must not be empty")
     chunks = retrieval.search(repo["id"], question)
-    sources = [_to_source(c) for c in chunks]
+    sources = [_to_source(repo, c) for c in chunks]
     answer = None
     if chunks and llm.llm_available():
         answer = llm.synthesize_answer(question, chunks)
     return AskResult(question, answer, llm.llm_available(), sources)
+
+
+def ask_stream(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
+    """Answer a question as a stream of (event, data) pairs for the web UI.
+
+    Order: one "sources" event as soon as retrieval finishes (so the user can
+    start reading the cited code while the model is still writing), then
+    "token" events with pieces of the answer, then exactly one of "done" or
+    "error". With no LLM key there are no tokens: sources, then done.
+
+    Bad input (unknown repo, not ready, empty question) raises RepoError
+    here, before anything is sent, so the API can still answer with a normal
+    4xx status instead of a stream that starts and then fails.
+    """
+    _require_ready(repo)
+    question = (question or "").strip()
+    if not question:
+        raise RepoError("Question must not be empty")
+    return _ask_events(repo, question)
+
+
+def _ask_events(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
+    started = time.perf_counter()
+
+    def ms() -> int:
+        return round((time.perf_counter() - started) * 1000)
+
+    chunks = retrieval.search(repo["id"], question)
+    has_llm = llm.llm_available()
+    yield "sources", {
+        "question": question,
+        "llm_configured": has_llm,
+        "sources": [_to_source(repo, c) for c in chunks],
+        "retrieval_ms": ms(),
+    }
+    if not chunks or not has_llm:
+        yield "done", {"answer_chars": 0, "usage": None, "first_token_ms": None, "total_ms": ms()}
+        return
+
+    usage: dict = {}
+    first_token_ms = None
+    chars = 0
+    try:
+        for piece in llm.stream_answer(question, chunks, usage):
+            if first_token_ms is None:
+                first_token_ms = ms()
+            chars += len(piece)
+            yield "token", {"text": piece}
+    except Exception as exc:  # provider down, bad key, rate limit, network
+        # Log the details for the operator; send the user only the error
+        # type, so nothing from the request (headers, keys) can leak.
+        log.exception("LLM stream failed for repo %s", repo["id"])
+        yield "error", {
+            "message": f"The answer could not be finished ({type(exc).__name__}). "
+            "The sources above are still valid.",
+            "answer_chars": chars,
+        }
+        return
+    yield "done", {
+        "answer_chars": chars,
+        "usage": usage or None,
+        "first_token_ms": first_token_ms,
+        "total_ms": ms(),
+    }
