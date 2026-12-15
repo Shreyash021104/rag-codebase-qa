@@ -132,6 +132,25 @@ jobs:
           echo "$body"
           echo "$body" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ready', d; assert d['last_sync']['result']=='up_to_date', d['last_sync']; assert d['commit_sha'], d"
 
+      - name: Auto-refresh a stale repo on search, then pin it
+        run: |
+          H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
+          curl -sf http://localhost:8000/health | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auto_refresh_hours'] == 24, d"
+          # Pretend the last check was 30 hours ago.
+          docker compose exec -T db psql -U postgres -d rag_codebase -c \
+            "UPDATE repos SET checked_at = now() - interval '30 hours' WHERE id = 1"
+          out=$(curl -sf -X POST http://localhost:8000/mcp $H \
+            -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"holi","query":"how does the page render","limit":1}}}')
+          echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:400]); assert 'background refresh just started' in t, t"
+          for i in $(seq 1 30); do
+            body=$(curl -sf http://localhost:8000/api/repos/1)
+            echo "$body" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d['status']=='ready' and not d['freshness']['stale'] else 1)" && break
+            sleep 2
+          done
+          echo "$body" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ready' and d['last_sync']['result']=='up_to_date' and not d['freshness']['stale'], d; print('auto-refresh ok', d['checked_at'])"
+          curl -sf -X PATCH http://localhost:8000/api/repos/1 -H "Content-Type: application/json" -d '{"auto_refresh": false}' \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auto_refresh'] is False, d; print('pinned')"
+
       - name: Tear down
         if: always()
         run: docker compose down -v

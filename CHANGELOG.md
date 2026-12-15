@@ -7,6 +7,17 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Auto-refresh on stale search. When a repo is searched or asked about and its last
+  check against the remote is older than `AUTO_REFRESH_HOURS` (default 24), the request
+  is answered from the current index and an incremental refresh starts in the
+  background. The web UI, MCP replies and the API (`freshness`) say when results come
+  from an index that is being refreshed. Only one refresh starts per repo however many
+  searches arrive; at most `AUTO_REFRESH_MAX_JOBS` (default 2) run at once; failing
+  remotes are retried once per window.
+- Per-repo **auto-refresh** toggle in the web UI and `PATCH /api/repos/{id}`
+  (`{"auto_refresh": false}` pins a repo to its indexed commit). MCP `get_repo` shows
+  the setting and when the repo was last checked.
+- `repos.checked_at` and `repos.auto_refresh` columns, migrated in place.
 - Read whole files, not just excerpts. Each source in the web UI has **open file**: the
   full file at the indexed commit, line numbers, cited lines highlighted, paging for big
   files. **Browse files** finds any indexed file by glob.
