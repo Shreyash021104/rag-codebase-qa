@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
 from . import ingest, llm, repos
-from .config import MCP_AUTH_TOKEN
+from .config import AUTO_REFRESH_HOURS, MCP_AUTH_TOKEN
 from .db import init_schema
 from .mcp_server import build_http_app, mcp
 
@@ -38,13 +38,22 @@ class AskRequest(BaseModel):
     question: str
 
 
+class UpdateRepoRequest(BaseModel):
+    auto_refresh: bool
+
+
 def _http_error(exc: repos.RepoError) -> HTTPException:
     return HTTPException(exc.status_code, str(exc))
 
 
 @app.get("/health")
 def health():
-    return {"ok": True, "llm_configured": llm.llm_available(), "mcp_path": "/mcp"}
+    return {
+        "ok": True,
+        "llm_configured": llm.llm_available(),
+        "mcp_path": "/mcp",
+        "auto_refresh_hours": AUTO_REFRESH_HOURS if AUTO_REFRESH_HOURS > 0 else None,
+    }
 
 
 @app.post("/api/repos", status_code=201)
@@ -65,6 +74,16 @@ def list_repos():
 @app.get("/api/repos/{repo_id}")
 def get_repo(repo_id: int):
     try:
+        return repos.get_repo(repo_id)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+
+
+@app.patch("/api/repos/{repo_id}")
+def update_repo(repo_id: int, body: UpdateRepoRequest):
+    """Turn auto-refresh on or off. Off pins the repo to its indexed commit."""
+    try:
+        repos.set_auto_refresh(repo_id, body.auto_refresh)
         return repos.get_repo(repo_id)
     except repos.RepoError as exc:
         raise _http_error(exc) from None

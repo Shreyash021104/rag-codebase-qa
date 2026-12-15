@@ -55,6 +55,18 @@ VECTOR_TOP_K = int(os.environ.get("VECTOR_TOP_K", "20"))
 BM25_TOP_K = int(os.environ.get("BM25_TOP_K", "20"))
 FUSED_TOP_K = int(os.environ.get("FUSED_TOP_K", "8"))
 
+# Auto-refresh (stale-on-search). When someone searches or asks about a repo
+# whose last check against the remote is older than this many hours, a
+# background refresh starts and the current results are served from the
+# existing index meanwhile. 0 turns it off. A refresh of an unchanged repo is
+# one `git ls-remote` call, so checking costs almost nothing; only repos that
+# are actually used get checked, so an idle server makes no requests at all.
+AUTO_REFRESH_HOURS = float(os.environ.get("AUTO_REFRESH_HOURS", "24"))
+# Most background auto-refreshes that may clone and embed at the same time.
+# Searches across many stale repos at once queue behind this instead of
+# starting one clone per repo.
+AUTO_REFRESH_MAX_JOBS = max(1, int(os.environ.get("AUTO_REFRESH_MAX_JOBS", "2")))
+
 CLONE_DIR = os.environ.get("CLONE_DIR", "/tmp/rag-codebase-clones")
 
 MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", str(512 * 1024)))
