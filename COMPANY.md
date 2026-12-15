@@ -34,18 +34,18 @@ free tier or Anthropic key for prose answers in the web UI. Possible later: a ho
 instance for teams with private-repo support (not decided; would need auth and per-user
 isolation first).
 
-## Executive status (updated 2026-12-15)
+## Executive status (updated 2026-12-15 20:10 IST)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | Agents and people can now read whole files around any hit, not just excerpts | 0 stars; no launch yet |
-| CPO | "open file" viewer with highlighted cited lines; Browse files by glob | Stale indexes: no auto-refresh yet |
-| CTO | 74 tests (was 62); file text stored per file, 5% of lines were in no chunk | Chunker mislabels import blocks |
-| CISO | All 8 MCP tools annotated; reads only from the DB, traversal tested | No auth on web UI/REST (localhost by design) |
-| COO | CI smoke now reads a file over MCP and REST in the composed stack | No release tag; 9 Dependabot PRs waiting on Shreyash |
-| CMO | Comparison table corrected to Sourcebot's current tools | Generic product name; no real LLM demo yet |
-| CFO | Stored text measured: 1.3 MB text, 664 kB on disk for click (chunks: 6.2 MB) | Real-model tokens and indexing time still not measured |
-| GC | No new dependencies this run | No third-party notices in image; no name/trademark search yet |
+| CEO | Indexes now keep themselves current when they are used | 0 stars; no launch yet |
+| CPO | Search, UI and MCP say when results come from an index being refreshed; per-repo pin | No release to point new users at |
+| CTO | 86 tests (was 74); refresh claim is one atomic UPDATE | Refresh runs as threads in the web process |
+| CISO | Auto-refresh capped (1 per repo, 2 at once) and backs off on failure | No auth on web UI/REST (localhost by design) |
+| COO | CI smoke now covers stale search and the pin in the composed stack | No release tag; 9 Dependabot PRs waiting on Shreyash |
+| CMO | README section and real screenshot for auto-refresh | Generic name: 190 GitHub repos are named `codebase-qa` |
+| CFO | Unchanged check measured: 0.31 s, no clone, no embedding | Real-model tokens and indexing time still not measured |
+| GC | No new dependencies; name search done on GitHub only | No trademark database search; no third-party notices |
 
 ## Roadmap (priority order)
 
@@ -54,23 +54,24 @@ isolation first).
 3. [x] Streaming answers (SSE) in the web UI and API, clickable citations, commit-pinned source links [COO/CPO] (2026-12-14)
 4. [x] LAUNCH.md drafts (Show HN, 2 subreddits, X, LinkedIn) per social post rules [CMO] (2026-12-14)
 5. [x] Read whole files: MCP `read_file`/`list_files`, REST endpoints, UI file viewer and Browse files, MCP tool annotations [CTO/CPO] (2026-12-15)
-6. [ ] Auto-refresh: re-check the commit when a repo is searched and its last sync is older than N hours (the pattern Context7 uses) [CPO/CTO] (first in line)
+6. [x] Auto-refresh on stale search with a per-repo pin, UI/MCP/API freshness notes, job cap and failure back-off [CPO/CTO] (2026-12-15)
 7. [ ] Fix chunker symbol names for import/export blocks, re-run eval, publish numbers [CTO]
 8. [ ] Measure real cost: indexing time and RAM for 3 repo sizes with the real model, tokens per answer (the UI now shows tokens per answer; needs a run with a key) [CFO]
-9. [ ] First semver release v0.1.0 (CHANGELOG.md now exists) [COO]
+9. [ ] First semver release v0.1.0 (CHANGELOG.md now exists) [COO] (first in line)
 10. [ ] Container image publishing workflow (GHCR), steps for Shreyash [COO]
 11. [x] Pin GitHub Actions to commit SHAs (OpenSSF Scorecard Pinned-Dependencies) [CISO] (2026-12-14)
 12. [ ] Third-party license notices in image and repo [GC]
 13. [ ] Cross-encoder re-ranking, measured with the eval set [CTO]
 14. [ ] Private repos via a server-side token (never stored in the DB URL) [CISO]
 15. [ ] Good first issues (3-5) and CODE_OF_CONDUCT.md [COO/CMO]
-16. [ ] Name and trademark check before launch [GC]
+16. [ ] Name and trademark check before launch (GitHub search done 2026-12-15: 190 repos named `codebase-qa`; trademark databases not searched) [GC]
+17. [ ] Push webhooks (GitHub) so a push refreshes the index without waiting for a search [CTO/COO]
 
 ## Launch readiness checklist (5 of 15)
 
 - [x] LICENSE present (MIT, already chosen) [GC]
 - [x] Repo public [CEO]
-- [ ] CI green on every PR (green on #3; keep it) [CTO/COO]
+- [ ] CI green on every PR (green on #3, #13, #14, #15; keep it) [CTO/COO]
 - [ ] One-command quick start on a clean machine with a free no-key path (exists; needs a timed clean-machine check) [CPO/COO]
 - [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; file viewer section and screenshot added, Sourcebot row corrected 2026-12-15; needs a real-model demo with an LLM answer) [CPO/CMO]
 - [x] SECURITY.md, Dependabot, least-privilege CI, no secrets, known vulns fixed (Dependabot's first pass ran 2026-12-09; its PRs wait on Shreyash) [CISO]
@@ -91,7 +92,9 @@ Not launch ready.
 - PR #2 (`fix/retrieval-tests-and-bounded-cache`, yours, open since 2026-09-10): merge or close. Runs so far have not touched `app/retrieval.py`, so it should still merge cleanly.
 - 9 Dependabot PRs (#4 to #12, opened 2026-12-09): the automation only merges its own `daily/` PRs, so these need you. Major bumps worth a look first: google-genai 2 to 3, actions/checkout 4 to 7, actions/setup-python 5 to 7, python 3.12 to 3.13 base image.
 - Publish a container image (GHCR needs no extra account; Docker Hub does)?
-- Product name: keep "RAG Codebase Q&A" or pick something searchable before launch.
+- Product name: keep "RAG Codebase Q&A" or pick something searchable before launch. A
+  GitHub search on 2026-12-15 found 190 repos named `codebase-qa` (one with a nearly
+  identical pitch) and an MCP listing called "Codebase Q&A" on mcpmarket.com.
 
 ## Sources
 
@@ -110,6 +113,9 @@ Not launch ready.
 - Sourcebot `GET /api/source` (repo, path, ref; no line range): https://docs.sourcebot.dev/api-reference/git/get-file-contents (read 2026-12-15)
 - searchfox-mcp `get_file` (repo, path only): https://glama.ai/mcp/servers/canova/searchfox-mcp/tools/get_file (read 2026-12-15)
 - MCP tool annotations (`readOnlyHint` etc., hints only, defaults cautious): https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/ (read 2026-12-15)
+- Sourcebot settings (`reindexIntervalMs` default 1 hour, `maxRepoIndexingJobConcurrency` default 8): https://docs.sourcebot.dev/docs/configuration/config-file.md (read 2026-12-15)
+- GitHub repository search `codebase-qa in:name`: 190 results (run 2026-12-15 via the REST API)
+- mcpmarket.com "Codebase Q&A" listing: https://mcpmarket.com/server/codebase-q-a (search result only, not opened)
 - Context7 library freshness (on-request check, 1 to 45 day thresholds, manual refresh): https://context7.com/docs/library-updates (read 2026-12-10)
 - Sourcegraph repo update frequency (polls, 45 s to 8 h): https://sourcegraph.com/docs/admin/repo/update-frequency (read 2026-12-10)
 - DeepWiki docs (no refresh interval stated; "regenerate your wiki"): https://docs.devin.ai/de/work-with-devin/deepwiki.md (read 2026-12-10)
@@ -136,3 +142,8 @@ Not launch ready.
   a Browse files finder, backed by stored file text (old DBs backfill on refresh without
   re-embedding). Bundled MCP tool annotations and a CI smoke step. COO (release) and CPO
   (auto-refresh) deferred; auto-refresh is first next. Minutes: [meetings/2026-12-15-0410.md](meetings/2026-12-15-0410.md).
+- **2026-12-15 20:10 IST:** Fifth meeting. Shipped auto-refresh on stale search: a search
+  on a repo not checked for 24 h answers at once and refreshes it in the background (one
+  job per repo, two at once, failures back off), with notes in the UI, MCP and API and a
+  per-repo pin. COO (v0.1.0 release) deferred again and is first next.
+  Minutes: [meetings/2026-12-15-2010.md](meetings/2026-12-15-2010.md).
