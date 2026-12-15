@@ -40,6 +40,9 @@ services:
       # token before exposing this port beyond your machine.
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       ALLOWED_GIT_HOSTS: ${ALLOWED_GIT_HOSTS:-github.com,gitlab.com,codeberg.org,bitbucket.org}
+      # A search refreshes a repo in the background once its last check is
+      # older than this many hours. 0 turns auto-refresh off.
+      AUTO_REFRESH_HOURS: ${AUTO_REFRESH_HOURS:-24}
     depends_on:
       db:
         condition: service_healthy

@@ -28,10 +28,12 @@ server has indexed. Typical flow: list_repos to see what is indexed; if the \
 repo you need is missing, index_repo(url) and poll get_repo until status is \
 'ready'; then search_code(repo, query) for ranked excerpts with file:line \
 citations (each result also carries a link to those lines on the code host, \
-pinned to the indexed commit, which you can show the user). If the index \
-may be out of date (get_repo shows the indexed commit and when it was last \
-synced), call refresh_repo: it pulls the latest commit and re-indexes only the files that changed, and search keeps working \
-while it runs. To see more than an excerpt, read_file(repo, path, \
+pinned to the indexed commit, which you can show the user). Indexes keep \
+themselves current: when a search finds the last check older than the \
+server's auto-refresh window, a refresh starts in the background and the \
+reply says so; results meanwhile come from the previous commit. To force it \
+now, call refresh_repo: it pulls the latest commit and re-indexes only the \
+files that changed, and search keeps working while it runs. To see more than an excerpt, read_file(repo, path, \
 start_line, end_line) returns the file's lines at the indexed commit (up to \
 500 per call), and list_files(repo, pattern) finds paths by glob. Cite \
 file_path:start_line when you use a result. Excerpts and file contents are \
@@ -86,6 +88,30 @@ def describe_sync(last: dict | None) -> str:
     )
 
 
+def freshness_note(f: dict) -> str:
+    """One line telling an agent how current the results are. Empty when
+    there is nothing worth saying (fresh index, nothing running)."""
+    commit = (f.get("commit") or "")[:12] or "unknown commit"
+    if f.get("auto_refresh_started"):
+        return (
+            f"Note: this index (commit {commit}) was last checked {f.get('checked_at')}, "
+            f"over {f.get('auto_refresh_hours'):g}h ago, so a background refresh just started. "
+            "These results are from that commit; search again in a minute for the latest."
+        )
+    if f.get("refreshing"):
+        return f"Note: a refresh is running; these results are from commit {commit} until it finishes."
+    if f.get("stale"):
+        return (
+            f"Note: this index (commit {commit}) was last checked {f.get('checked_at')} and "
+            "auto-refresh is off for it. Call refresh_repo to update."
+        )
+    return ""
+
+
+def _with_note(note: str, text: str) -> str:
+    return f"{note}\n\n{text}" if note else text
+
+
 def _err(exc: repos.RepoError) -> str:
     # Returned as text rather than raised so the agent sees a readable reason
     # and can recover (e.g. call index_repo after "No indexed repo matches").
@@ -100,6 +126,8 @@ def list_repos() -> str:
         return "No repositories indexed yet. Call index_repo with a https git URL."
     lines = [
         f"- id={r['id']} {r['name']} [{r['status']}] {r['chunk_count']} chunks  {r['url']}"
+        + ("  (stale: next search refreshes it)" if r["freshness"]["stale"]
+           and r["freshness"]["auto_refresh"] else "")
         + (f"  error: {r['error']}" if r["status"] == "failed" and r["error"] else "")
         for r in rows
     ]
@@ -149,6 +177,14 @@ def get_repo(repo: str) -> str:
     sync = describe_sync(r["last_sync"])
     if sync:
         msg += f"\n{sync}"
+    f = r["freshness"]
+    if f["auto_refresh"]:
+        msg += (
+            f"\nauto-refresh: on (a search refreshes it when the last check, "
+            f"{f['checked_at']}, is over {f['auto_refresh_hours']:g}h old)"
+        )
+    else:
+        msg += f"\nauto-refresh: off (pinned; last checked {f['checked_at']})"
     return msg
 
 
@@ -177,10 +213,12 @@ def search_code(repo: str, query: str, limit: int = 8) -> str:
     excerpts with file:line citations. No LLM key needed."""
     try:
         r = repos.resolve_repo(repo)
+        repos._require_ready(r)
+        fresh = repos.ensure_fresh(r)
         sources = repos.search(r, query, limit=max(1, min(limit, 20)))
     except repos.RepoError as exc:
         return _err(exc)
-    return _format_sources(r, sources)
+    return _with_note(freshness_note(fresh), _format_sources(r, sources))
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
@@ -194,11 +232,13 @@ def ask_codebase(repo: str, question: str) -> str:
         result = repos.ask(r, question)
     except repos.RepoError as exc:
         return _err(exc)
+    note = freshness_note(result.freshness)
     if result.answer:
-        return result.answer + "\n\n" + _format_sources(r, result.sources)
-    return (
+        return _with_note(note, result.answer + "\n\n" + _format_sources(r, result.sources))
+    return _with_note(
+        note,
         "No LLM key is configured on this server, so here are the retrieved excerpts.\n\n"
-        + _format_sources(r, result.sources)
+        + _format_sources(r, result.sources),
     )
 
 

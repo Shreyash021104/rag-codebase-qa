@@ -61,7 +61,7 @@ Tools the agent gets:
 | `list_files(repo, pattern="")` | Indexed paths with line counts, filtered by a glob (`*.py`, `src/**`). |
 | `ask_codebase(repo, question)` | Prose answer with citations, if this server has a Groq/Anthropic key; otherwise the excerpts. |
 | `index_repo(url)` | Starts indexing a public repo in the background. Reuses an existing index of the same URL. |
-| `refresh_repo(repo)` | Pulls the latest commit and re-indexes only the files that changed. Search keeps working meanwhile. |
+| `refresh_repo(repo)` | Pulls the latest commit and re-indexes only the files that changed. Search keeps working meanwhile. Rarely needed: a search on a repo not checked for `AUTO_REFRESH_HOURS` refreshes it in the background on its own. |
 | `get_repo(repo)` / `list_repos()` | Indexing status, the indexed commit, what the last refresh changed, and what is available. |
 
 Read-only tools (`search_code`, `read_file`, `list_files`, `get_repo`, `list_repos`)
@@ -156,6 +156,38 @@ embedding time would make the full index slower and the savings larger):
 
 Databases created by older versions migrate in place on startup; their first refresh
 also reuses existing vectors.
+
+### Auto-refresh: indexes keep themselves current
+
+You do not have to remember to click Refresh. When anyone searches or asks about a repo
+(web UI, REST or an agent over MCP) and its last check against the remote is older than
+`AUTO_REFRESH_HOURS` (default 24), that request:
+
+1. Answers right away from the current index. Nobody waits on git.
+2. Starts the incremental refresh above in the background, and says so: the web UI
+   shows a note naming the commit the results came from, MCP `search_code` and
+   `ask_codebase` start their reply with a one-line note, and the API adds a
+   `freshness` object to `/ask` and to the `sources` event of `/ask/stream`.
+3. The next search after the refresh lands sees the new commit.
+
+<p align="center"><img src="docs/auto-refresh.png" alt="The web UI after asking about a repo last checked a day ago: a note says it is refreshing in the background and the results are from commit 656c391; the repo row shows an auto-refresh checkbox and 'checked just now: already up to date'" width="80%"></p>
+
+Details that matter in practice:
+
+- **Nothing polls.** Repos nobody searches are never checked, so an idle server makes no
+  requests. This is the on-request pattern Context7 uses for library docs; Sourcebot
+  instead re-indexes every repo on a fixed timer (`reindexIntervalMs`, default 1 hour).
+- **Cheap when nothing changed.** An unchanged remote is one `git ls-remote`: 0.31 s for
+  pallets/click in our run, no clone, no embedding.
+- **One refresh, however many searches.** The claim is a single conditional `UPDATE`, so
+  ten agents hitting the same stale repo start exactly one job. At most
+  `AUTO_REFRESH_MAX_JOBS` (default 2) auto-refreshes clone and embed at once.
+- **Failures back off.** A remote that fails (deleted, network down) keeps the old index
+  and is retried once per window, not on every search.
+- **Pin a version.** Untick **auto-refresh** on a repo (or
+  `PATCH /api/repos/{id}` with `{"auto_refresh": false}`) to keep it at the indexed
+  commit, for example while studying a specific release. The Refresh button still works.
+  `AUTO_REFRESH_HOURS=0` turns the feature off server-wide.
 
 ## Answers stream in, and every source links to the exact lines
 
@@ -387,15 +419,13 @@ First indexing run downloads the embedding model (~130MB, one time, cached).
   instance and portfolio-scale repos; multi-instance or monorepo scale moves this
   into Postgres full-text search (`tsvector` + GIN) so both retrieval legs live in
   the same store the vectors do.
-- **Refresh is manual.** Incremental refresh exists (only changed files, vectors
-  reused by content hash), but nothing triggers it on a schedule or from a push
-  webhook yet. At scale it would be a job queue fed by webhooks, with the
-  in-process background threads replaced by workers.
+- **Refresh runs in process.** Incremental refresh and auto-refresh on stale search
+  run as background threads inside the web server, capped by `AUTO_REFRESH_MAX_JOBS`.
+  At scale this becomes a job queue fed by push webhooks, with workers instead of
+  threads, so a busy server does not clone in its request process.
 - **No cross-encoder re-ranking.** The standard quality ladder after hybrid
   retrieval is re-ranking the top ~50 with a small cross-encoder model; the eval
   harness exists precisely to measure whether that's worth the latency here.
-- **Answers aren't streamed** — for long syntheses, streaming the Claude response
-  would cut perceived latency substantially.
 
 ## Configuration
 
@@ -406,6 +436,8 @@ All optional, via environment variables or `.env` (see `.env.example`):
 | `GROQ_API_KEY` / `ANTHROPIC_API_KEY` | empty | Prose answers. Without one you get cited excerpts. |
 | `EMBEDDING_PROVIDER` | `local` | `local` (bge-small, no key) or `gemini` |
 | `ALLOWED_GIT_HOSTS` | `github.com,gitlab.com,codeberg.org,bitbucket.org` | Hosts the indexer may clone from. `*` allows any https host. |
+| `AUTO_REFRESH_HOURS` | `24` | A search refreshes a repo in the background once its last check is older than this. `0` turns it off. |
+| `AUTO_REFRESH_MAX_JOBS` | `2` | Most auto-refreshes that clone and embed at the same time |
 | `MCP_AUTH_TOKEN` | empty | Bearer token required on `/mcp` when set |
 | `MCP_ALLOWED_HOSTS` | `localhost:*,127.0.0.1:*,[::1]:*` | Host headers `/mcp` accepts (DNS-rebinding protection) |
 

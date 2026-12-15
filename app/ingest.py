@@ -260,7 +260,8 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
                 stats = {"result": "up_to_date", "at": _now(), "commit": head,
                          "seconds": round(time.monotonic() - started, 2)}
                 conn.execute(
-                    "UPDATE repos SET status = 'ready', last_sync = %s WHERE id = %s",
+                    "UPDATE repos SET status = 'ready', last_sync = %s, checked_at = now() "
+                    "WHERE id = %s",
                     (Jsonb(stats), repo_id),
                 )
                 conn.commit()
@@ -369,7 +370,7 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
         conn.execute(
             f"""UPDATE repos
                SET status = 'ready', chunk_count = %s, error = NULL,
-                   commit_sha = %s, last_sync = %s
+                   commit_sha = %s, last_sync = %s, checked_at = now()
                    {", indexed_at = now()" if touched else ""}
                WHERE id = %s""",
             (total, commit, Jsonb(stats), repo_id),
@@ -385,9 +386,12 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
             # A failed refresh must not take a working index away: the old
             # chunks are untouched (the swap never committed), so the repo
             # stays 'ready' and the failure is reported in last_sync.
+            # checked_at moves too, so a remote that keeps failing is retried
+            # once per AUTO_REFRESH_HOURS, not on every search.
             stats = {"result": "failed", "at": _now(), "error": message}
             conn.execute(
-                "UPDATE repos SET status = 'ready', last_sync = %s WHERE id = %s",
+                "UPDATE repos SET status = 'ready', last_sync = %s, checked_at = now() "
+                "WHERE id = %s",
                 (Jsonb(stats), repo_id),
             )
         else:

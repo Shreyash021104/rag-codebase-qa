@@ -55,6 +55,15 @@
   .repo button.refresh {
     padding: 4px 10px; font-size: 12.5px; background: var(--border); color: var(--text);
   }
+  .repo label.auto {
+    display: inline-flex; gap: 5px; align-items: center; font-size: 12.5px;
+    color: var(--text-dim); cursor: pointer;
+  }
+  .repo .stale { color: var(--yellow); }
+  .fresh-note {
+    font-size: 13px; color: var(--text-dim); border-left: 3px solid var(--yellow);
+    padding: 4px 10px; margin: 12px 0 10px;
+  }
   .answer { white-space: pre-wrap; }
   .notice { color: var(--text-dim); font-size: 13.5px; }
   details.source { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; }
@@ -216,9 +225,13 @@ function syncLine(r) {
       ? `<span class="sync bad">${sha}refresh failed ${when}: ${escapeHtml(s.error || "")} (previous index still in use)</span>`
       : "";
   }
-  if (s.result === "up_to_date") return `<span class="sync">${sha}checked ${when}: already up to date</span>`;
+  const f = r.freshness || {};
+  const stale = f.stale
+    ? ` <span class="stale">· ${f.auto_refresh ? "stale: the next search refreshes it" : "pinned (auto-refresh off)"}</span>`
+    : "";
+  if (s.result === "up_to_date") return `<span class="sync">${sha}checked ${when}: already up to date${stale}</span>`;
   const verb = s.result === "updated" ? "refreshed" : "indexed";
-  return `<span class="sync">${sha}${verb} ${when}: +${s.files_added} ~${s.files_changed} -${s.files_removed} files, ${s.chunks_embedded} embedded, ${s.chunks_reused} reused, ${s.seconds}s</span>`;
+  return `<span class="sync">${sha}${verb} ${when}: +${s.files_added} ~${s.files_changed} -${s.files_removed} files, ${s.chunks_embedded} embedded, ${s.chunks_reused} reused, ${s.seconds}s${stale}</span>`;
 }
 
 function ago(iso) {
@@ -238,6 +251,9 @@ async function refreshRepos() {
       <span class="name">${escapeHtml(r.name)}</span>
       ${statusChip(r)}
       <span class="meta">${SEARCHABLE.includes(r.status) ? r.chunk_count + " chunks" : escapeHtml(r.error || "")}</span>
+      ${SEARCHABLE.includes(r.status) && r.freshness && r.freshness.auto_refresh_hours
+        ? `<label class="auto" title="When on, a search refreshes this repo once its last check is over ${r.freshness.auto_refresh_hours} h old. Off pins it to the indexed commit."><input type="checkbox" data-auto="${r.id}" ${r.auto_refresh ? "checked" : ""}> auto-refresh</label>`
+        : ""}
       ${["ready", "failed"].includes(r.status)
         ? `<button type="button" class="refresh" data-refresh="${r.id}" title="Pull the latest commit and re-index only what changed">${r.status === "failed" ? "Retry" : "Refresh"}</button>`
         : ""}
@@ -249,6 +265,19 @@ async function refreshRepos() {
       btn.disabled = true;
       try {
         await api(`/api/repos/${btn.dataset.refresh}/refresh`, { method: "POST" });
+      } catch (err) {
+        alert(err.message);
+      }
+      refreshRepos();
+    };
+  }
+  for (const box of list.querySelectorAll("[data-auto]")) {
+    box.onclick = (e) => e.stopPropagation();
+    box.onchange = async () => {
+      try {
+        await api(`/api/repos/${box.dataset.auto}`, {
+          method: "PATCH", body: JSON.stringify({ auto_refresh: box.checked }),
+        });
       } catch (err) {
         alert(err.message);
       }
@@ -360,6 +389,19 @@ function renderSources(sources) {
         s.url ? `<a class="permalink" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="Open these lines at the indexed commit">view on host</a>` : ""}<button type="button" class="link" data-open="${i}" title="Read the whole file here, at the indexed commit"${s.url ? "" : ' style="margin-left:auto"'}>open file</button></summary>
       <pre>${escapeHtml(s.content)}</pre>
     </details>`).join("");
+}
+
+// Says how current the results are when that matters: a refresh this
+// question just started, one already running, or a pinned old index.
+function freshnessNote(f) {
+  if (!f) return "";
+  const sha = f.commit ? `commit ${escapeHtml(f.commit.slice(0, 7))}` : "the indexed commit";
+  if (f.auto_refresh_started) {
+    return `<p class="fresh-note">This repo was last checked ${ago(f.checked_at)}, so it is refreshing in the background. These results are from ${sha}; ask again in a minute for the latest code.</p>`;
+  }
+  if (f.refreshing) return `<p class="fresh-note">A refresh is running. These results are from ${sha} until it finishes.</p>`;
+  if (f.stale) return `<p class="fresh-note">Pinned to ${sha} (last checked ${ago(f.checked_at)}). Turn auto-refresh on or click Refresh for the latest code.</p>`;
+  return "";
 }
 
 function metaLine(sourcesData, done) {
@@ -512,7 +554,8 @@ $("#ask-form").onsubmit = async (e) => {
       if (event === "sources") {
         sourcesData = data;
         currentSources = data.sources;
-        let html = "";
+        let html = freshnessNote(data.freshness);
+        if (data.freshness && data.freshness.refreshing) refreshRepos();  // show "syncing" and poll until done
         if (!data.llm_configured) {
           html += `<p class="notice">No LLM key configured — showing raw retrieval results. The chunks below are what the model would be given to answer from.</p>`;
         } else if (data.sources.length) {

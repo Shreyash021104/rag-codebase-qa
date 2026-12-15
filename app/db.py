@@ -69,6 +69,16 @@ CREATE TABLE IF NOT EXISTS repo_files (
 -- NULL for rows written before this existed; the next refresh fills them in.
 ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS content TEXT;
 ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS line_count INT;
+
+-- Auto-refresh (added 2026-12-15).
+--   repos.auto_refresh: false pins the repo to its indexed commit (searches
+--     never trigger a refresh; the Refresh button still works).
+--   repos.checked_at: when the index was last compared with the remote,
+--     whatever the outcome (indexed, updated, up to date or failed). A
+--     search starts a background refresh once this is older than
+--     AUTO_REFRESH_HOURS. NULL for older rows; indexed_at stands in for it.
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS auto_refresh BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
 """
 
 

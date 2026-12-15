@@ -11,16 +11,20 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from . import ingest, llm, retrieval
-from .config import ALLOWED_GIT_HOSTS
+from .config import ALLOWED_GIT_HOSTS, AUTO_REFRESH_HOURS, AUTO_REFRESH_MAX_JOBS
 from .db import get_conn
 
 log = logging.getLogger(__name__)
 
-REPO_COLUMNS = "id, url, name, status, error, chunk_count, indexed_at, commit_sha, last_sync"
+REPO_COLUMNS = (
+    "id, url, name, status, error, chunk_count, indexed_at, commit_sha, last_sync, "
+    "auto_refresh, checked_at"
+)
 
 # Statuses in which the repo has a complete index that can be searched.
 # "syncing" = a refresh is running; the previous index stays live until the
@@ -44,6 +48,7 @@ class AskResult:
     answer: str | None
     llm_configured: bool
     sources: list[dict]
+    freshness: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -51,6 +56,7 @@ class AskResult:
             "answer": self.answer,
             "llm_configured": self.llm_configured,
             "sources": self.sources,
+            "freshness": self.freshness,
         }
 
 
@@ -99,6 +105,8 @@ def row_to_dict(row) -> dict:
         "indexed_at": row[6].isoformat() if row[6] else None,
         "commit_sha": row[7],
         "last_sync": row[8],
+        "auto_refresh": row[9],
+        "checked_at": row[10].isoformat() if row[10] else None,
     }
 
 
@@ -188,13 +196,121 @@ def start_refresh_in_thread(repo_id: int) -> dict:
     return repo
 
 
+# ---------- auto-refresh (stale-on-search) ----------
+#
+# The same pattern Context7 uses for its library docs: nothing polls in the
+# background. When a repo is actually searched and its last check against the
+# remote is older than AUTO_REFRESH_HOURS, that search starts an incremental
+# refresh in the background and is answered from the current index right
+# away. The next search after the refresh lands sees the new commit. Repos
+# nobody uses are never checked, so an idle server makes no requests.
+
+# Caps how many auto-refreshes clone and embed at once. A claimed repo whose
+# job is waiting here shows "syncing" and stays searchable on its old index.
+_auto_slots = threading.BoundedSemaphore(AUTO_REFRESH_MAX_JOBS)
+
+
+def _run_auto_job(repo: dict) -> None:
+    with _auto_slots:
+        run_job(repo, "refresh")
+
+
+def _start_auto_job(repo: dict) -> None:
+    # A module-level hook so tests can run the job inline instead of in a thread.
+    threading.Thread(target=_run_auto_job, args=(repo,), daemon=True).start()
+
+
+def _parse_time(iso: str | None) -> datetime | None:
+    return datetime.fromisoformat(iso) if iso else None
+
+
+def freshness(repo: dict, started: bool = False) -> dict:
+    """How current a repo's index is, for the UI, the API and MCP replies.
+
+    `checked_at` is the last time the index was compared with the remote
+    (older rows fall back to indexed_at). `stale` means it is past the
+    auto-refresh window. `refreshing` means a refresh is running now, and
+    `auto_refresh_started` that this very request started it.
+    """
+    checked = _parse_time(repo.get("checked_at")) or _parse_time(repo.get("indexed_at"))
+    hours = AUTO_REFRESH_HOURS
+    stale = bool(
+        hours > 0 and checked and datetime.now(timezone.utc) - checked > timedelta(hours=hours)
+    )
+    return {
+        "commit": repo.get("commit_sha"),
+        "checked_at": checked.isoformat() if checked else None,
+        "auto_refresh": bool(repo.get("auto_refresh", True)) and hours > 0,
+        "auto_refresh_hours": hours if hours > 0 else None,
+        "stale": stale and not started,
+        "refreshing": started or repo.get("status") == "syncing",
+        "auto_refresh_started": started,
+    }
+
+
+def claim_auto_refresh(repo_id: int) -> dict | None:
+    """Claim a stale repo for a background refresh, or return None.
+
+    One conditional UPDATE decides it, so when ten agents search the same
+    stale repo at once exactly one refresh starts: the first UPDATE flips the
+    status to 'syncing' and the other nine no longer match `status = 'ready'`.
+    """
+    hours = AUTO_REFRESH_HOURS
+    if hours <= 0:
+        return None
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"""UPDATE repos SET status = 'syncing'
+                WHERE id = %s AND status = 'ready' AND auto_refresh
+                  AND COALESCE(checked_at, indexed_at) < now() - make_interval(secs => %s)
+                RETURNING {REPO_COLUMNS}""",
+            (repo_id, hours * 3600),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    return row_to_dict(row) if row else None
+
+
+def ensure_fresh(repo: dict) -> dict:
+    """Called on every search/ask. Starts a background refresh if the repo
+    is stale and auto-refresh is on; never blocks the caller on git or the
+    embedder. Returns the freshness dict to send back with the results."""
+    claimed = None
+    if repo.get("status") == "ready" and repo.get("auto_refresh", True):
+        claimed = claim_auto_refresh(repo["id"])
+    if claimed:
+        log.info("auto-refresh started for repo %s (%s)", repo["id"], repo["name"])
+        _start_auto_job(claimed)
+        return freshness(claimed, started=True)
+    return freshness(repo)
+
+
+def set_auto_refresh(repo_id: int, enabled: bool) -> dict:
+    """Turn auto-refresh on or off for one repo. Off pins the index to the
+    commit it has now (useful when you are studying a specific version)."""
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"UPDATE repos SET auto_refresh = %s WHERE id = %s RETURNING {REPO_COLUMNS}",
+            (bool(enabled), repo_id),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if row is None:
+        raise RepoError("Repo not found", 404)
+    return row_to_dict(row)
+
+
 def list_repos() -> list[dict]:
     conn = get_conn()
     try:
         rows = conn.execute(f"SELECT {REPO_COLUMNS} FROM repos ORDER BY created_at DESC").fetchall()
     finally:
         conn.close()
-    return [row_to_dict(r) for r in rows]
+    return [{**r, "freshness": freshness(r)} for r in map(row_to_dict, rows)]
 
 
 def get_repo(repo_id: int) -> dict:
@@ -205,7 +321,9 @@ def get_repo(repo_id: int) -> dict:
         conn.close()
     if row is None:
         raise RepoError("Repo not found", 404)
-    return row_to_dict(row)
+    repo = row_to_dict(row)
+    repo["freshness"] = freshness(repo)
+    return repo
 
 
 def resolve_repo(ref: str | int) -> dict:
@@ -275,6 +393,8 @@ def _require_ready(repo: dict) -> None:
 
 
 def search(repo: dict, query: str, limit: int | None = None) -> list[dict]:
+    """Ranked sources for a query. Does not trigger auto-refresh by itself;
+    front doors call ensure_fresh() first so they can tell the user."""
     _require_ready(repo)
     query = (query or "").strip()
     if not query:
@@ -290,12 +410,13 @@ def ask(repo: dict, question: str) -> AskResult:
     question = (question or "").strip()
     if not question:
         raise RepoError("Question must not be empty")
+    fresh = ensure_fresh(repo)
     chunks = retrieval.search(repo["id"], question)
     sources = [_to_source(repo, c) for c in chunks]
     answer = None
     if chunks and llm.llm_available():
         answer = llm.synthesize_answer(question, chunks)
-    return AskResult(question, answer, llm.llm_available(), sources)
+    return AskResult(question, answer, llm.llm_available(), sources, fresh)
 
 
 def ask_stream(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
@@ -323,6 +444,7 @@ def _ask_events(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
     def ms() -> int:
         return round((time.perf_counter() - started) * 1000)
 
+    fresh = ensure_fresh(repo)
     chunks = retrieval.search(repo["id"], question)
     has_llm = llm.llm_available()
     yield "sources", {
@@ -330,6 +452,7 @@ def _ask_events(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
         "llm_configured": has_llm,
         "sources": [_to_source(repo, c) for c in chunks],
         "retrieval_ms": ms(),
+        "freshness": fresh,
     }
     if not chunks or not has_llm:
         yield "done", {"answer_chars": 0, "usage": None, "first_token_ms": None, "total_ms": ms()}
