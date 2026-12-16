@@ -7,6 +7,27 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Search across repos. `GET /api/search?q=...` returns one ranked list over every ready
+  repo (or `repos=1,click`), each hit tagged with its repo. MCP `search_code` accepts
+  `repo="*"` or a comma-separated list. The web UI has a **Search across repos** panel
+  with a repo picker.
+- Search filters: `path` and `exclude` globs and `language` on `/api/search`, on
+  `/ask` and `/ask/stream` (JSON body), and as `path`, `exclude_path` and `language` on
+  MCP `search_code` (`path` and `language` on `ask_codebase`). Unknown languages are an
+  error that lists the valid names. `/health` returns `languages`.
+- **Remove** a repo: `DELETE /api/repos/{id}` and a button in the repo list. Refused
+  with 409 while the repo is indexing or refreshing.
+- `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1).
+
+### Fixed
+- Filtered or multi-repo vector searches no longer come back short on large indexes:
+  pgvector 0.8's iterative HNSW scan is turned on when available, and older pgvector
+  retries a short page as an exact scan (measured: 0 of 20 rows before, 20 of 20 after,
+  on 20,000 chunks with a 1% path filter).
+- `search_code(limit=...)` above 8 now returns up to 20 results; the fused list used to
+  be cut at 8 first.
+- Source rows no longer overflow the page on phone-width screens.
+
 - Private repos. Set `GIT_TOKENS` (`github.com=github_pat_xxx`, several hosts
   comma-separated, `host=username:token` for other hosts) and the server can index and
   refresh private repos from the web UI, the API and MCP `index_repo`. Git gets the

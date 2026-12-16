@@ -135,6 +135,29 @@
   .viewer .ln.hit { background: rgba(122,162,247,.16); }
   .viewer .ln.hit .no { color: var(--accent); }
   .viewer .more { padding: 8px 14px; }
+  .repo button.remove { padding: 4px 10px; font-size: 12.5px; background: none; color: var(--text-dim); border: 1px solid var(--border); }
+  .repo button.remove:hover { color: var(--red); border-color: var(--red); }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; }
+  select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 8px; font: inherit; max-width: 34%;
+  }
+  .filters { margin-top: 10px; }
+  .filters summary { cursor: pointer; color: var(--text-dim); font-size: 13.5px; }
+  .filters .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .filters input { width: 100%; font-size: 13.5px; padding: 8px 10px; }
+  .filters .hint { margin-top: 6px; }
+  details.source summary .repo-tag {
+    color: var(--text); background: var(--border); border-radius: 5px; padding: 0 6px;
+    font-size: 12px; font-family: system-ui, sans-serif;
+  }
+  @media (max-width: 640px) {
+    .filters .grid { grid-template-columns: 1fr; }
+    form.row { flex-wrap: wrap; }
+    select { max-width: 100%; }
+    details.source summary { flex-wrap: wrap; word-break: break-all; }
+    .repo .meta { margin-left: 0; }
+  }
 </style>
 </head>
 <body>
@@ -160,8 +183,27 @@
       <p>Cursor (<code>.cursor/mcp.json</code>) or VS Code (<code>.vscode/mcp.json</code>: rename <code>mcpServers</code> to <code>servers</code> and add <code>"type": "http"</code>):</p>
       <div class="cmd"><pre id="cmd-json"></pre><button type="button" data-copy="cmd-json">Copy</button></div>
       <p>Tools the agent gets:</p>
-      <div class="tools">search_code(repo, query) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; read_file(repo, path, start_line, end_line) &middot; list_files(repo, pattern) &middot; refresh_repo(repo) &middot; get_repo(repo) &middot; list_repos()</div>
+      <div class="tools">search_code(repo or "*", query, path, exclude_path, language) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; read_file(repo, path, start_line, end_line) &middot; list_files(repo, pattern) &middot; refresh_repo(repo) &middot; get_repo(repo) &middot; list_repos()</div>
     </details>
+  </div>
+
+  <div class="panel" id="search-panel" hidden>
+    <h2>Search across repos</h2>
+    <form class="row" id="search-form">
+      <input type="text" id="search-q" placeholder='an identifier or a question, e.g. "retry backoff"' required>
+      <select id="search-scope" aria-label="Which repos to search"></select>
+      <button type="submit" id="search-btn">Search</button>
+    </form>
+    <details class="filters" id="s-filters">
+      <summary>Filters</summary>
+      <div class="grid">
+        <input type="text" id="s-path" placeholder='only paths, e.g. "src/**, *.py"' aria-label="Only files matching these globs">
+        <input type="text" id="s-exclude" placeholder='skip paths, e.g. "tests/, *_test.go"' aria-label="Skip files matching these globs">
+        <input type="text" id="s-lang" list="languages" placeholder='language, e.g. "python, ts"' aria-label="Only these languages">
+      </div>
+      <p class="hint">Comma-separated. <code>*</code> stays inside one folder, <code>**</code> crosses folders, a trailing <code>/</code> means everything under it, and a pattern with no <code>/</code> also matches file names.</p>
+    </details>
+    <div id="search-result"></div>
   </div>
 
   <div class="panel" id="ask-panel" hidden>
@@ -170,6 +212,15 @@
       <button type="submit" id="ask-btn">Ask</button>
       <button type="button" id="stop-btn" class="secondary" hidden>Stop</button>
     </form>
+    <details class="filters" id="a-filters">
+      <summary>Filters</summary>
+      <div class="grid">
+        <input type="text" id="a-path" placeholder='only paths, e.g. "src/**, *.py"' aria-label="Only files matching these globs">
+        <input type="text" id="a-exclude" placeholder='skip paths, e.g. "tests/, *_test.go"' aria-label="Skip files matching these globs">
+        <input type="text" id="a-lang" list="languages" placeholder='language, e.g. "python, ts"' aria-label="Only these languages">
+      </div>
+      <p class="hint">Comma-separated. <code>*</code> stays inside one folder, <code>**</code> crosses folders, a trailing <code>/</code> means everything under it, and a pattern with no <code>/</code> also matches file names.</p>
+    </details>
     <div id="result"></div>
     <details class="browse" id="browse">
       <summary>Browse files</summary>
@@ -181,6 +232,8 @@
     </details>
   </div>
 </div>
+
+<datalist id="languages"></datalist>
 
 <dialog id="viewer">
   <div class="viewer">
@@ -260,7 +313,8 @@ async function refreshRepos() {
         ? `<label class="auto" title="When on, a search refreshes this repo once its last check is over ${r.freshness.auto_refresh_hours} h old. Off pins it to the indexed commit."><input type="checkbox" data-auto="${r.id}" ${r.auto_refresh ? "checked" : ""}> auto-refresh</label>`
         : ""}
       ${["ready", "failed"].includes(r.status)
-        ? `<button type="button" class="refresh" data-refresh="${r.id}" title="Pull the latest commit and re-index only what changed">${r.status === "failed" ? "Retry" : "Refresh"}</button>`
+        ? `<button type="button" class="refresh" data-refresh="${r.id}" title="Pull the latest commit and re-index only what changed">${r.status === "failed" ? "Retry" : "Refresh"}</button>
+           <button type="button" class="remove" data-remove="${r.id}" data-name="${escapeHtml(r.name)}" title="Delete this repo's index from this server">Remove</button>`
         : ""}
       ${syncLine(r)}
     </div>`).join("");
@@ -270,6 +324,24 @@ async function refreshRepos() {
       btn.disabled = true;
       try {
         await api(`/api/repos/${btn.dataset.refresh}/refresh`, { method: "POST" });
+      } catch (err) {
+        alert(err.message);
+      }
+      refreshRepos();
+    };
+  }
+  for (const btn of list.querySelectorAll("[data-remove]")) {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Remove ${btn.dataset.name} and its index from this server? You can index it again later.`)) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/repos/${btn.dataset.remove}`, { method: "DELETE" });
+        if (selectedRepo === Number(btn.dataset.remove)) {
+          selectedRepo = null;
+          $("#ask-panel").hidden = true;
+          $("#result").innerHTML = "";
+        }
       } catch (err) {
         alert(err.message);
       }
@@ -298,6 +370,7 @@ async function refreshRepos() {
       $("#question").focus();
     };
   }
+  updateScope(repos.filter((r) => SEARCHABLE.includes(r.status)));
   const busy = repos.some((r) => !["ready", "failed"].includes(r.status));
   clearTimeout(pollTimer);
   if (busy) pollTimer = setTimeout(refreshRepos, 2000);
@@ -319,7 +392,8 @@ $("#repo-form").onsubmit = async (e) => {
 async function showPrivateHint() {
   const el = $("#private-hint");
   try {
-    const { private_repo_hosts: hosts } = await api("/health");
+    const { private_repo_hosts: hosts, languages } = await api("/health");
+    $("#languages").innerHTML = (languages || []).map((l) => `<option value="${escapeHtml(l)}">`).join("");
     el.innerHTML = hosts && hosts.length
       ? `Private repos work on ${hosts.map((h) => `<code>${escapeHtml(h)}</code>`).join(", ")} (token set on the server). Public repos work everywhere.`
       : `Public repos only. To index private ones, start the server with <code>GIT_TOKENS=github.com=&lt;read-only token&gt;</code>.`;
@@ -401,10 +475,10 @@ function renderAnswer(text) {
     });
 }
 
-function renderSources(sources) {
+function renderSources(sources, idPrefix = "src") {
   return sources.map((s, i) => `
-    <details class="source" id="${sourceId(i)}">
-      <summary>${escapeHtml(s.file_path)}:${s.start_line}-${s.end_line}${s.symbol ? ` <span class="sym">${escapeHtml(s.symbol)}</span>` : ""}${
+    <details class="source" id="${idPrefix}-${i}">
+      <summary>${s.repo ? `<span class="repo-tag">${escapeHtml(s.repo)}</span>` : ""}${escapeHtml(s.file_path)}:${s.start_line}-${s.end_line}${s.symbol ? ` <span class="sym">${escapeHtml(s.symbol)}</span>` : ""}${
         s.url ? `<a class="permalink" href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="Open these lines at the indexed commit">view on host</a>` : ""}<button type="button" class="link" data-open="${i}" title="Read the whole file here, at the indexed commit"${s.url ? "" : ' style="margin-left:auto"'}>open file</button></summary>
       <pre>${escapeHtml(s.content)}</pre>
     </details>`).join("");
@@ -565,7 +639,7 @@ $("#ask-form").onsubmit = async (e) => {
     const res = await fetch(`/api/repos/${selectedRepo}/ask/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: $("#question").value }),
+      body: JSON.stringify({ question: $("#question").value, ...readFilters("a") }),
       signal: askAbort.signal,
     });
     if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
@@ -607,6 +681,68 @@ $("#ask-form").onsubmit = async (e) => {
     askAbort = null;
   }
 };
+
+// ---------- filters and cross-repo search ----------
+// Filter fields hold comma-separated globs or languages; the server splits
+// and validates them, and explains a typo (unknown language) as an error.
+function readFilters(prefix) {
+  const f = {
+    path: $(`#${prefix}-path`).value.trim(),
+    exclude: $(`#${prefix}-exclude`).value.trim(),
+    language: $(`#${prefix}-lang`).value.trim(),
+  };
+  for (const k of Object.keys(f)) if (!f[k]) delete f[k];
+  return f;
+}
+
+function updateScope(ready) {
+  $("#search-panel").hidden = ready.length === 0;
+  const sel = $("#search-scope");
+  const keep = sel.value;
+  sel.innerHTML = `<option value="">All ready repos (${ready.length})</option>` +
+    ready.map((r) => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join("");
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+
+let searchSources = [];
+
+$("#search-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = $("#search-btn");
+  btn.disabled = true;
+  const out = $("#search-result");
+  out.innerHTML = '<p class="spinner">Searching…</p>';
+  const f = readFilters("s");
+  const q = new URLSearchParams({ q: $("#search-q").value, repos: $("#search-scope").value, limit: 12 });
+  if (f.path) q.set("path", f.path);
+  if (f.exclude) q.set("exclude", f.exclude);
+  if (f.language) q.set("lang", f.language);
+  const started = performance.now();
+  try {
+    const res = await api(`/api/search?${q}`);
+    searchSources = res.sources;
+    const notes = Object.entries(res.freshness || {})
+      .map(([name, fr]) => freshnessNote(fr).replace("<p class=\"fresh-note\">", `<p class="fresh-note"><b>${escapeHtml(name)}:</b> `)).join("");
+    const names = res.repos.map((r) => r.name).join(", ");
+    const filtered = res.filters && (res.filters.path.length || res.filters.exclude.length || res.filters.language.length) ? " · filtered" : "";
+    out.innerHTML = notes +
+      `<p class="meta-line">${res.sources.length} results from ${escapeHtml(names)} in ${Math.round(performance.now() - started)} ms${filtered}</p>` +
+      (res.sources.length ? renderSources(res.sources, "hit") : `<p class="notice">Nothing matched. Try fewer filters or other words.</p>`);
+  } catch (err) {
+    searchSources = [];
+    out.innerHTML = `<p class="notice error">${escapeHtml(err.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$("#search-result").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-open]");
+  if (!open) return;
+  e.preventDefault();
+  const s = searchSources[Number(open.dataset.open)];
+  openFile(s.repo_id, s.file_path, [s.start_line, s.end_line], s.url);
+});
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

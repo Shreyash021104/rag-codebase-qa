@@ -63,6 +63,13 @@ def clone_repo(url: str, repo_id: int) -> str:
     return dest
 
 
+def remove_clone(repo_id: int) -> None:
+    """Delete any leftover clone and login marker for a removed repo."""
+    shutil.rmtree(os.path.join(CLONE_DIR, str(repo_id)), ignore_errors=True)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(auth_marker(repo_id))
+
+
 def used_credentials(repo_id: int) -> bool:
     """True if the last clone of this repo had to log in (a private repo).
     Consumes the marker so a later anonymous clone can't inherit it."""

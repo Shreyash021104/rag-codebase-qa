@@ -24,7 +24,7 @@ local, free, and without sending code to a new SaaS.
 | Product | What it is | How we differ |
 |---|---|---|
 | [DeepWiki MCP](https://docs.devin.ai/work-with-devin/deepwiki-mcp) (Cognition) | Free, hosted, no-auth MCP server at `mcp.deepwiki.com/mcp`. Tools: `read_wiki_structure`, `read_wiki_contents`, `ask_wiki_question`. Public repos only; private needs a Devin account and "the Devin MCP server with your Devin API key". | Runs on your machine; indexes on demand; raw hybrid code search instead of a generated wiki; private repos with your own read-only token, no account. |
-| [Sourcebot](https://docs.sourcebot.dev/docs/more/mcp-server) | Self-hosted code search platform with an MCP server (`@sourcebot/mcp`, Node 18+). Tools (re-read 2026-12-15): `grep`, `glob`, `list_tree`, `read_file` (max 500 lines), `list_repos` and git history tools. 2026-12-09 reading: only works when self-hosting with auth disabled (not re-checked). | One container plus Postgres, no separate MCP process; semantic plus keyword search fused with RRF; both now offer line-range file reads. |
+| [Sourcebot](https://docs.sourcebot.dev/docs/more/mcp-server) | Self-hosted code search platform with an MCP server (`@sourcebot/mcp`, Node 18+). Tools (re-read 2026-12-15): `grep`, `glob`, `list_tree`, `read_file` (max 500 lines), `list_repos` and git history tools. `search_code` filters by repo ids and languages; query syntax has `repo:`, `file:`, `lang:` and `-` negation (read 2026-12-17). 2026-12-09 reading: only works when self-hosting with auth disabled (not re-checked). | One container plus Postgres, no separate MCP process; semantic plus keyword search fused with RRF; both offer line-range file reads and repo/language filters; we also take path include/exclude globs on `search_code`. |
 | Greptile | Hosted codebase-understanding API; MCP access is via community wrappers (for example `sosacrazy126/greptile-mcp`), not verified as first-party. | Free and local; no account. |
 
 ## Business model
@@ -35,18 +35,18 @@ free tier or Anthropic key for prose answers in the web UI. Possible later: a ho
 instance for teams with private-repo support (not decided; would need auth and per-user
 isolation first).
 
-## Executive status (updated 2026-12-16 12:10 IST)
+## Executive status (updated 2026-12-17 04:10 IST)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | Private repos now work: the developer's own code, not only public repos | 0 stars; no launch yet |
-| CPO | Clear errors when a repo needs a login; "private" badge; hint names hosts with a token | Not yet tried with a real private GitHub repo and token |
-| CTO | 106 tests (was 86), incl. a real git smart-HTTP server with Basic auth | Refresh runs as threads in the web process |
-| CISO | Token only in env, host-scoped helper, never in URL/DB/argv/errors; compose bound to 127.0.0.1 | Web UI and REST still have no login, and may now hold private code |
-| COO | GHCR publishing workflow ready; runs on the first `v*` tag | No tag yet; 9 Dependabot PRs waiting on Shreyash |
-| CMO | README section, real screenshot, comparison row for private repos | Generic name: 190 GitHub repos are named `codebase-qa` |
-| CFO | Private and public clone of the same 145-file repo: 3.16 s vs 3.14 s (stand-in embedder) | Real-model tokens and indexing time still not measured |
-| GC | No new dependencies; tokens never stored | No trademark database search; no third-party notices |
+| CEO | One search across all indexed repos, with filters, in UI, REST and MCP | 0 stars; no launch yet |
+| CPO | Repos can be removed; filters explain typos; hits say which repo | Real-model ranking across repos not yet seen (stand-in embedder here) |
+| CTO | 136 tests (was 106); filtered HNSW search fixed (0 of 20 rows before, 20 after) | Refresh still runs as threads in the web process |
+| CISO | `*` must be asked for explicitly; no MCP delete tool | Web UI and REST still have no login |
+| COO | CI smoke now covers `/api/search`, MCP `repo="*"` and Remove | No tag yet; 9 Dependabot PRs and PR #2 waiting on Shreyash |
+| CMO | README section, real screenshot, comparison row for filters | Generic name: 190 GitHub repos are named `codebase-qa` |
+| CFO | Cross-repo search over 1,813 chunks: 87 to 128 ms (stand-in embedder) | Real-model tokens and indexing time still not measured |
+| GC | CODE_OF_CONDUCT.md (Contributor Covenant 2.1, attribution kept) | No trademark database search; no third-party notices |
 
 ## Roadmap (priority order)
 
@@ -67,7 +67,9 @@ isolation first).
 15. [ ] Good first issues (3-5) and CODE_OF_CONDUCT.md [COO/CMO]
 16. [ ] Name and trademark check before launch (GitHub search done 2026-12-15: 190 repos named `codebase-qa`; trademark databases not searched) [GC]
 17. [ ] Push webhooks (GitHub) so a push refreshes the index without waiting for a search [CTO/COO]
-18. [ ] Optional login for the web UI and REST API (now that private code can be indexed) [CISO]
+18. [ ] Optional login for the web UI and REST API (now that private code can be indexed) [CISO] (first next)
+19. [x] Cross-repo search with path/exclude/language filters, Remove a repo, filtered HNSW fix [CMO/CTO/CPO] (2026-12-17)
+20. [ ] Symbol filter and per-language chunk counts (listed as good first contributions) [CTO]
 
 ## Launch readiness checklist (6 of 15)
 
@@ -75,10 +77,10 @@ isolation first).
 - [x] Repo public [CEO]
 - [ ] CI green on every PR (green on #3, #13, #14, #15; keep it) [CTO/COO]
 - [ ] One-command quick start on a clean machine with a free no-key path (exists; needs a timed clean-machine check) [CPO/COO]
-- [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; file viewer section and screenshot added, Sourcebot row corrected 2026-12-15; needs a real-model demo with an LLM answer) [CPO/CMO]
+- [ ] README as landing page: pitch, real demo, usage, sourced comparison (mostly done; cross-repo search section, screenshot and filter comparison row added 2026-12-17; needs a real-model demo with an LLM answer) [CPO/CMO]
 - [x] SECURITY.md, Dependabot, least-privilege CI, no secrets, known vulns fixed (Dependabot's first pass ran 2026-12-09; its PRs wait on Shreyash) [CISO]
 - [x] Branch protection on main: CI checks only, no required reviews (verified 2026-12-14: required check `test`, strict, 0 approvals) [CISO/COO]
-- [ ] CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue/PR templates, 3-5 good first issues (CONTRIBUTING and templates done; CoC and issues missing) [COO/CMO]
+- [ ] CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue/PR templates, 3-5 good first issues (CONTRIBUTING, templates and CoC done 2026-12-17; good first ideas listed in CONTRIBUTING, not yet filed as issues) [COO/CMO]
 - [ ] Semver tagged release with CHANGELOG.md (CHANGELOG done; no tag yet) [COO]
 - [x] Package/container publishing workflow with steps for Shreyash (`release.yml`, 2026-12-16; steps: `git tag v0.1.0 && git push origin v0.1.0`, then optionally make the GHCR package public in its settings) [COO]
 - [ ] Cost and business model section with measured numbers (refresh numbers measured; real-model numbers missing) [CFO]
@@ -91,8 +93,9 @@ Not launch ready.
 
 ## Open decisions for Shreyash
 
-- PR #2 (`fix/retrieval-tests-and-bounded-cache`, yours, open since 2026-09-10): merge or close. Runs so far have not touched `app/retrieval.py`, so it should still merge cleanly.
-- 9 Dependabot PRs (#4 to #12, opened 2026-12-09): the automation only merges its own `daily/` PRs, so these need you. Major bumps worth a look first: google-genai 2 to 3, actions/checkout 4 to 7, actions/setup-python 5 to 7, python 3.12 to 3.13 base image.
+- PR #2 (`fix/retrieval-tests-and-bounded-cache`, yours, open since 2026-09-10): merge or close. The 2026-12-17 run changed `app/retrieval.py` (cross-repo search), so #2 may now need a rebase.
+- 9 Dependabot PRs (#7 to #12 from 2026-12-09, #18 to #20 from 2026-12-16; #4 to #6 were superseded): the automation only merges its own `daily/` PRs, so these need you. Major bumps worth a look first: google-genai 2 to 3, actions/checkout 4 to 7, actions/setup-python 5 to 7, python 3.12 to 3.15 base image.
+- Code of Conduct contact: CODE_OF_CONDUCT.md tells people to reach you through your GitHub profile. If you want a dedicated email, add it there.
 - Publish a container image? The GHCR workflow is merged and does nothing until you push
   a `v*` tag. GHCR needs no extra account or secret; Docker Hub would.
 - Try private repos yourself: a GitHub fine-grained token with only Contents and
@@ -125,6 +128,11 @@ Not launch ready.
 - DeepWiki MCP private repos ("free, remote, no-authentication-required ... public repositories"; private via Devin MCP with a Devin API key): https://docs.devin.ai/work-with-devin/deepwiki-mcp.md (stored copy dated 2026-10-28, read 2026-12-16)
 - Sourcebot private GitHub auth (`"token": {"env": "GITHUB_TOKEN"}`; fine-grained PAT Contents + Metadata read-only): https://docs.sourcebot.dev/docs/connections/github.md (read 2026-12-16)
 - Git credential helpers (exact host matching, `credential.<URL>.helper`, "!" shell snippets, empty value resets the list): https://git-scm.com/docs/gitcredentials (read 2026-12-16)
+- Sourcebot search syntax (`repo:`, `file:`, `lang:`, `-` negation): https://docs.sourcebot.dev/docs/features/search/syntax-reference.md (read 2026-12-17)
+- `@sourcebot/mcp` 1.0.4 `search_code` parameters (`filterByRepoIds`, `filterByLanguages`; no path filter): https://www.npmjs.com/package/%40sourcebot%2Fmcp (stored copy, date unknown, read 2026-12-17)
+- DeepWiki MCP `ask_wiki_question` ("Ask any question about a GitHub repository"; no multi-repo option documented): https://docs.devin.ai/work-with-devin/deepwiki-mcp.md (read 2026-12-17)
+- pgvector HNSW filtered search, measured locally with pgvector 0.8.1 (20,000 chunks, 1% path filter: 0 rows plain, 20 with `hnsw.iterative_scan`), 2026-12-17
+- Contributor Covenant 2.1 text: https://github.com/EthicalSource/contributor_covenant (`content/version/2/1/code_of_conduct.md`, cloned 2026-12-17)
 - Context7 library freshness (on-request check, 1 to 45 day thresholds, manual refresh): https://context7.com/docs/library-updates (read 2026-12-10)
 - Sourcegraph repo update frequency (polls, 45 s to 8 h): https://sourcegraph.com/docs/admin/repo/update-frequency (read 2026-12-10)
 - DeepWiki docs (no refresh interval stated; "regenerate your wiki"): https://docs.devin.ai/de/work-with-devin/deepwiki.md (read 2026-12-10)
@@ -161,3 +169,8 @@ Not launch ready.
   DB, argv or an error), repos that needed a login are marked private, failures explain
   themselves. Bundled compose bound to localhost and a GHCR release workflow. CISO's first
   win. Minutes: [meetings/2026-12-16-1210.md](meetings/2026-12-16-1210.md).
+- **2026-12-17 04:10 IST:** Seventh meeting. Shipped search across all indexed repos
+  with path, exclude and language filters (UI, REST `/api/search`, MCP `repo="*"`), a
+  Remove button, and a fix for filtered HNSW searches that returned 0 of 20 rows on
+  large indexes. Bundled CODE_OF_CONDUCT.md. CMO's first win; CISO's login is first next.
+  Minutes: [meetings/2026-12-17-0410.md](meetings/2026-12-17-0410.md).
