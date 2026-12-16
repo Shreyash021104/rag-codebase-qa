@@ -304,14 +304,20 @@ def test_narrow_filter_still_fills_the_page_on_a_large_hnsw_index(monkeypatch, i
             "SELECT id FROM chunks WHERE repo_id = 1 AND file_path ~ '^lib/' "
             "ORDER BY embedding <=> %s LIMIT 20"
         )
+        supported = retrieval._supports_iterative_scan(conn)
+        version = conn.execute(
+            "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+        ).fetchone()[0]
+        if supported:
+            # Show the plain behaviour, whatever this pgvector's default is.
+            conn.execute("SET hnsw.iterative_scan = off")
         plan = " ".join(r[0] for r in conn.execute("EXPLAIN " + plain_sql, (qvec,)).fetchall())
         plain = conn.execute(plain_sql, (qvec,)).fetchall()
-        supported = retrieval._supports_iterative_scan(conn)
     finally:
         conn.close()
     if "idx_chunks_embedding" in plan:
         # The problem: HNSW applies the filter after its candidate list.
-        assert len(plain) < 20, plan
+        assert len(plain) < 20, f"pgvector {version}: {plan[:200]}"
 
     if iterative and not supported:
         pytest.skip("pgvector < 0.8 has no iterative scan")
