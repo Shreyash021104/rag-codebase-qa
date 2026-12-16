@@ -26,8 +26,10 @@ services:
 
   app:
     build: .
+    # Published on this machine only: the web UI and REST API have no login.
+    # To serve other machines, use "8000:8000" behind an authenticating proxy.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/rag_codebase
       EMBEDDING_PROVIDER: local
@@ -39,6 +41,9 @@ services:
       # MCP endpoint for AI agents is at http://localhost:8000/mcp. Set a
       # token before exposing this port beyond your machine.
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      # Private repos: host=token pairs, e.g. github.com=github_pat_xxx (a
+      # read-only token). Passed through from your shell or .env; never stored.
+      GIT_TOKENS: ${GIT_TOKENS:-}
       ALLOWED_GIT_HOSTS: ${ALLOWED_GIT_HOSTS:-github.com,gitlab.com,codeberg.org,bitbucket.org}
       # A search refreshes a repo in the background once its last check is
       # older than this many hours. 0 turns auto-refresh off.

@@ -79,6 +79,11 @@ ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS line_count INT;
 --     AUTO_REFRESH_HOURS. NULL for older rows; indexed_at stands in for it.
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS auto_refresh BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
+
+-- Private repos (added 2026-12-16). true when the code host asked for a
+-- login while cloning, so the clone used a token from GIT_TOKENS. Shown in
+-- the UI and to MCP clients; the token itself is never stored.
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT false;
 """
 
 

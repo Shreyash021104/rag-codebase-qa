@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 REPO_COLUMNS = (
     "id, url, name, status, error, chunk_count, indexed_at, commit_sha, last_sync, "
-    "auto_refresh, checked_at"
+    "auto_refresh, checked_at, private"
 )
 
 # Statuses in which the repo has a complete index that can be searched.
@@ -64,8 +64,9 @@ def validate_repo_url(url: str, allowed_hosts: list[str] | None = None) -> str:
     """Return a cleaned clone URL, or raise RepoError explaining why not.
 
     Rules: https only, no embedded credentials (they would be stored in the
-    database and shown in the UI), and the host must be on the allowlist so
-    the server can't be pointed at internal addresses.
+    database and shown in the UI; private repos use GIT_TOKENS on the server
+    instead), and the host must be on the allowlist so the server can't be
+    pointed at internal addresses.
     """
     allowed = ALLOWED_GIT_HOSTS if allowed_hosts is None else allowed_hosts
     url = (url or "").strip()
@@ -73,7 +74,10 @@ def validate_repo_url(url: str, allowed_hosts: list[str] | None = None) -> str:
     if parts.scheme != "https":
         raise RepoError("Only https git URLs are supported")
     if parts.username or parts.password:
-        raise RepoError("Remove credentials from the URL; only public repos are supported")
+        raise RepoError(
+            "Remove credentials from the URL. For private repos, the server admin sets "
+            "GIT_TOKENS (host=token) instead, so the token never lands in the database"
+        )
     host = (parts.hostname or "").lower()
     if not host:
         raise RepoError("URL has no host")
@@ -107,6 +111,7 @@ def row_to_dict(row) -> dict:
         "last_sync": row[8],
         "auto_refresh": row[9],
         "checked_at": row[10].isoformat() if row[10] else None,
+        "private": row[11],
     }
 
 

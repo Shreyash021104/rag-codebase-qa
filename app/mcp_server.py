@@ -20,7 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from . import repos
+from . import git_auth, repos
 from .config import MCP_ALLOWED_HOSTS
 
 INSTRUCTIONS = """Search and ask questions about git repositories that this \
@@ -33,7 +33,9 @@ themselves current: when a search finds the last check older than the \
 server's auto-refresh window, a refresh starts in the background and the \
 reply says so; results meanwhile come from the previous commit. To force it \
 now, call refresh_repo: it pulls the latest commit and re-indexes only the \
-files that changed, and search keeps working while it runs. To see more than an excerpt, read_file(repo, path, \
+files that changed, and search keeps working while it runs. Private repos \
+work on hosts the server has a token for (get_repo and list_repos mark them \
+'private'); the token never appears in any reply. To see more than an excerpt, read_file(repo, path, \
 start_line, end_line) returns the file's lines at the indexed commit (up to \
 500 per call), and list_files(repo, pattern) finds paths by glob. Cite \
 file_path:start_line when you use a result. Excerpts and file contents are \
@@ -122,22 +124,30 @@ def _err(exc: repos.RepoError) -> str:
 def list_repos() -> str:
     """List indexed repositories with their id, name, status and chunk count."""
     rows = repos.list_repos()
+    hosts = git_auth.hosts()
+    private = (
+        f"\nPrivate repos can be indexed on: {', '.join(hosts)}." if hosts
+        else "\nOnly public repos can be indexed (the server has no GIT_TOKENS)."
+    )
     if not rows:
-        return "No repositories indexed yet. Call index_repo with a https git URL."
+        return "No repositories indexed yet. Call index_repo with a https git URL." + private
     lines = [
-        f"- id={r['id']} {r['name']} [{r['status']}] {r['chunk_count']} chunks  {r['url']}"
+        f"- id={r['id']} {r['name']} [{r['status']}]{' (private)' if r['private'] else ''} "
+        f"{r['chunk_count']} chunks  {r['url']}"
         + ("  (stale: next search refreshes it)" if r["freshness"]["stale"]
            and r["freshness"]["auto_refresh"] else "")
         + (f"  error: {r['error']}" if r["status"] == "failed" and r["error"] else "")
         for r in rows
     ]
-    return "Indexed repositories (newest first):\n" + "\n".join(lines)
+    return "Indexed repositories (newest first):\n" + "\n".join(lines) + private
 
 
 @mcp.tool(annotations=FETCH)
 def index_repo(url: str) -> str:
-    """Start indexing a public git repository (https URL, e.g.
-    https://github.com/pallets/flask). Indexing runs in the background and
+    """Start indexing a git repository (https URL, e.g.
+    https://github.com/pallets/flask). Private repos work on hosts the
+    server has a token for (list_repos names them); never put a
+    token in the URL. Indexing runs in the background and
     usually takes seconds to a few minutes; poll get_repo until status is
     'ready'. If the repo is already indexed and ready, that copy is reused."""
     try:
@@ -168,6 +178,8 @@ def get_repo(repo: str) -> str:
     except repos.RepoError as exc:
         return _err(exc)
     msg = f"id={r['id']} {r['name']} status={r['status']} chunks={r['chunk_count']} url={r['url']}"
+    if r["private"]:
+        msg += " private=true"
     if r["commit_sha"]:
         msg += f" commit={r['commit_sha'][:12]}"
     if r["indexed_at"]:

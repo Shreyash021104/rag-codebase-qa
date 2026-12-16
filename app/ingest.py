@@ -4,6 +4,7 @@ Runs as a background job (kicked off by the API) with progress tracked in the
 repos table, so the frontend can poll status while indexing runs.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -14,6 +15,7 @@ from datetime import datetime, timezone
 
 from psycopg.types.json import Jsonb
 
+from . import git_auth
 from .chunker import Chunk, chunk_file, is_indexable
 from .config import CLONE_DIR, MAX_FILE_BYTES
 from .db import get_conn
@@ -34,25 +36,42 @@ SKIP_DIRS = {
 }
 
 
+def auth_marker(repo_id: int) -> str:
+    """File the credential helper touches when the host asks for a login."""
+    return os.path.join(CLONE_DIR, f"{repo_id}.auth")
+
+
 def clone_repo(url: str, repo_id: int) -> str:
     dest = os.path.join(CLONE_DIR, str(repo_id))
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(CLONE_DIR, exist_ok=True)
+    marker = auth_marker(repo_id)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(marker)
     # --depth 1: we only need the current state of the code, not history —
     # this is the difference between cloning a few MB and a few hundred.
+    # git_env: never prompt, and for hosts in GIT_TOKENS a host-scoped
+    # credential helper (see git_auth) so private repos work without a
+    # token ever appearing in the URL.
     subprocess.run(
         ["git", "clone", "--depth", "1", "--", url, dest],
         check=True,
         capture_output=True,
         timeout=300,
-        env=_GIT_ENV,
+        env=git_auth.git_env(url, marker=marker),
     )
     return dest
 
 
-# Never let git stop and wait for a username/password (a private or deleted
-# repo would otherwise hang the job until the timeout).
-_GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+def used_credentials(repo_id: int) -> bool:
+    """True if the last clone of this repo had to log in (a private repo).
+    Consumes the marker so a later anonymous clone can't inherit it."""
+    marker = auth_marker(repo_id)
+    if os.path.exists(marker):
+        with contextlib.suppress(OSError):
+            os.remove(marker)
+        return True
+    return False
 
 
 def remote_head(url: str) -> str | None:
@@ -69,7 +88,7 @@ def remote_head(url: str) -> str | None:
             capture_output=True,
             text=True,
             timeout=60,
-            env=_GIT_ENV,
+            env=git_auth.git_env(url),
         ).stdout
     except (subprocess.SubprocessError, OSError):
         return None
@@ -270,6 +289,7 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
             _set_status(conn, repo_id, "cloning")
 
         root = clone_repo(url, repo_id)
+        private = used_credentials(repo_id)
         commit = local_head(root)
 
         if not refresh:
@@ -320,6 +340,7 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
             "files_unchanged": len(diff.unchanged),
             "chunks_embedded": embedded,
             "chunks_reused": sum(1 for h in hashes if h in reuse),
+            "private": private,
         }
 
         # --- One transaction: the swap ---
@@ -370,18 +391,25 @@ def sync_repo(repo_id: int, url: str, *, refresh: bool) -> dict:
         conn.execute(
             f"""UPDATE repos
                SET status = 'ready', chunk_count = %s, error = NULL,
-                   commit_sha = %s, last_sync = %s, checked_at = now()
+                   commit_sha = %s, last_sync = %s, checked_at = now(), private = %s
                    {", indexed_at = now()" if touched else ""}
                WHERE id = %s""",
-            (total, commit, Jsonb(stats), repo_id),
+            (total, commit, Jsonb(stats), private, repo_id),
         )
         conn.commit()
         return stats
     except Exception as exc:  # noqa: BLE001 — job boundary: record any failure
         conn.rollback()
         message = str(exc)[:2000]
-        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            message = f"{message}: {exc.stderr.decode(errors='replace').strip()[-500:]}"
+        if isinstance(exc, subprocess.CalledProcessError):
+            # The command line includes the URL only (never a token), but
+            # the friendly message is what users need: drop git's argv.
+            stderr = exc.stderr.decode(errors="replace").strip()[-500:] if exc.stderr else ""
+            message = git_auth.explain_failure(url, f"git {exc.cmd[1]} failed: {stderr}")
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            message = f"git {exc.cmd[1]} timed out after {exc.timeout:g}s"
+        # Defense in depth: no configured token may ever reach the database.
+        message = git_auth.scrub(message)
         if refresh:
             # A failed refresh must not take a working index away: the old
             # chunks are untouched (the swap never committed), so the repo

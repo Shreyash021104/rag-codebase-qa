@@ -60,6 +60,9 @@
     color: var(--text-dim); cursor: pointer;
   }
   .repo .stale { color: var(--yellow); }
+  .repo .lock { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--text-dim); color: var(--text-dim); }
+  .hint { color: var(--text-dim); font-size: 12.5px; margin: 8px 0 0; }
+  .hint code { font-family: var(--mono); font-size: 12px; }
   .fresh-note {
     font-size: 13px; color: var(--text-dim); border-left: 3px solid var(--yellow);
     padding: 4px 10px; margin: 12px 0 10px;
@@ -137,13 +140,14 @@
 <body>
 <div class="wrap">
   <h1>Codebase Q&amp;A</h1>
-  <p class="sub">Paste a public GitHub repo, wait for indexing, then ask questions about the code — answers cite real files and line numbers.</p>
+  <p class="sub">Paste a GitHub, GitLab, Codeberg or Bitbucket repo URL, wait for indexing, then ask questions about the code — answers cite real files and line numbers.</p>
 
   <div class="panel">
     <form class="row" id="repo-form">
       <input type="url" id="repo-url" placeholder="https://github.com/user/repo" required>
       <button type="submit">Index repo</button>
     </form>
+    <p class="hint" id="private-hint"></p>
     <div id="repo-list"></div>
   </div>
 
@@ -250,6 +254,7 @@ async function refreshRepos() {
     <div class="repo ${selectedRepo === r.id ? "selected" : ""}" data-id="${r.id}" data-status="${escapeHtml(r.status)}">
       <span class="name">${escapeHtml(r.name)}</span>
       ${statusChip(r)}
+      ${r.private ? `<span class="lock" title="The code host asked for a login, so this repo was cloned with the server's token from GIT_TOKENS. Its code is only as private as this server: keep it on localhost or behind auth.">private</span>` : ""}
       <span class="meta">${SEARCHABLE.includes(r.status) ? r.chunk_count + " chunks" : escapeHtml(r.error || "")}</span>
       ${SEARCHABLE.includes(r.status) && r.freshness && r.freshness.auto_refresh_hours
         ? `<label class="auto" title="When on, a search refreshes this repo once its last check is over ${r.freshness.auto_refresh_hours} h old. Off pins it to the indexed commit."><input type="checkbox" data-auto="${r.id}" ${r.auto_refresh ? "checked" : ""}> auto-refresh</label>`
@@ -308,6 +313,20 @@ $("#repo-form").onsubmit = async (e) => {
   }
   refreshRepos();
 };
+
+// Which hosts this server can clone private repos from (hosts only; the
+// tokens never leave the server).
+async function showPrivateHint() {
+  const el = $("#private-hint");
+  try {
+    const { private_repo_hosts: hosts } = await api("/health");
+    el.innerHTML = hosts && hosts.length
+      ? `Private repos work on ${hosts.map((h) => `<code>${escapeHtml(h)}</code>`).join(", ")} (token set on the server). Public repos work everywhere.`
+      : `Public repos only. To index private ones, start the server with <code>GIT_TOKENS=github.com=&lt;read-only token&gt;</code>.`;
+  } catch {
+    el.textContent = "";
+  }
+}
 
 // MCP setup snippets use this page's own address, so they're copy-paste
 // correct whether the server runs on localhost:8000 or behind a domain.
@@ -594,6 +613,7 @@ function escapeHtml(s) {
 }
 
 refreshRepos();
+showPrivateHint();
 </script>
 </body>
 </html>

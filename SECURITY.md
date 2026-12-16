@@ -27,6 +27,15 @@ This is a self-hosted tool. The defaults assume it runs on your own machine:
   credentials, query strings or fragments are refused. This stops the server being
   used to fetch from internal addresses (SSRF). Setting `ALLOWED_GIT_HOSTS=*` turns
   that protection off.
+- **Private repos (`GIT_TOKENS`).** Tokens live only in the server's environment.
+  Git receives them through a credential helper scoped to one host and passed via
+  `GIT_CONFIG_COUNT` environment variables (not the command line), and only uses them
+  when the host asks for a login. They are never put in clone URLs, the database, API
+  or MCP replies; error messages are scrubbed. Use read-only tokens limited to the
+  repos you mean to index (GitHub fine-grained PAT: Contents and Metadata, read-only).
+  Anyone who can reach the server can read indexed private code and can ask it to index
+  any other repo the token can read, so keep it on localhost (the compose file binds
+  `127.0.0.1:8000`) or behind authentication.
 - **Indexed code is untrusted input.** Retrieved excerpts are passed to an LLM (when
   a key is configured) and returned to MCP clients. A repo can contain text written to
   manipulate an AI agent (prompt injection). The MCP server tells agents to treat
