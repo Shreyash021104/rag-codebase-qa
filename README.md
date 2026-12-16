@@ -230,6 +230,58 @@ curl -N -X POST http://localhost:8000/api/repos/1/ask/stream \
 Bad input (unknown repo, repo not ready, empty question) gets a normal 4xx JSON error
 before the stream starts. The non-streaming `POST /api/repos/{id}/ask` still works.
 
+## Search across all your repos, with path and language filters
+
+Index your service and the libraries it depends on, then search them in one go. One
+ranked list comes back, and every hit says which repo it is from:
+
+<p align="center"><img src="docs/cross-repo-search.png" alt="The 'Search across repos' panel: query 'connection timeout' over requests, itsdangerous and click, filtered to Python and excluding tests/ and docs/. Twelve hits, each tagged with its repo, with 'view on host' and 'open file' links." width="80%"></p>
+
+The screenshot is a real run on psf/requests, pallets/itsdangerous and pallets/click
+(1,813 chunks), with the stand-in embedder the tests use (huggingface.co is blocked in
+that sandbox), so ranking with the real model can differ. The search took 87 to 128 ms.
+
+Filters work on one repo or many, in the web UI (**Filters** under both search boxes),
+the API and MCP:
+
+| Filter | Example | Meaning |
+|---|---|---|
+| path | `src/**, *.py` | Only files matching any of these globs |
+| exclude | `tests/, *_test.go` | Skip files matching any of these globs |
+| language | `python, ts` | Only these languages (`py`, `ts`, `js`, `golang` and other short names work) |
+
+Globs: `*` stays inside one folder, `**` crosses folders, a trailing `/` means everything
+under it, and a pattern with no `/` also matches the file name at any depth. Markdown and
+config files have no language, so filter them by path (`*.md`). An unknown language is
+an error that lists the valid names, not a silent empty result.
+
+```bash
+# REST: all ready repos (or repos=1,click), retrieval only, no LLM key needed
+curl -G localhost:8000/api/search --data-urlencode "q=connection timeout" \
+  -d exclude=tests/,docs/ -d lang=python -d limit=10
+
+# Ask with filters, so the answer is built only from matching code
+curl -X POST localhost:8000/api/repos/1/ask -H "Content-Type: application/json" \
+  -d '{"question": "how are timeouts applied?", "path": "src/**"}'
+```
+
+From an agent, `search_code(repo="*", query="Timeout", exclude_path="tests/",
+language="python")` searches every indexed repo; `repo="requests,click"` searches two.
+`ask_codebase` takes `path` and `language` too.
+
+**Filters do not empty the results.** pgvector's HNSW index looks at a fixed number of
+nearest candidates (40 by default) and applies the `WHERE` clause after that. We measured
+it on 20,000 chunks with a path filter that keeps 1% of them: the plain query returned 0
+rows. Searches now turn on pgvector's iterative index scan when the database has pgvector
+0.8 or newer (measured with 0.8.1: all 20 rows); on older pgvector a short page is
+retried as an exact scan (tested by forcing that path: all 20 rows).
+`search_code(limit=...)` also now returns up to 20 results; before, it stopped at 8.
+
+**Remove a repo** you no longer need with **Remove** in the repo list or
+`DELETE /api/repos/{id}`, so it stops showing up in cross-repo results. It deletes the
+chunks and stored file text; a repo that is indexing or refreshing answers 409 until it
+finishes. There is no MCP tool for it on purpose: an agent should not delete indexes.
+
 ## Private repos: your own code, with a token that stays on the server
 
 Give the server a read-only token and it can index private repos on that host, from the
@@ -286,9 +338,12 @@ other machines.
 | Needs | Docker. No API key for search | Nothing (free, no auth) | Node 18+, a running Sourcebot, and auth disabled on it |
 | Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Regex and glob code search (`grep`, `glob`) |
 | Read a file | `read_file` with a line range, at the indexed commit (500 lines per call) | Wiki pages, not source files | `read_file` with `offset`/`limit` (500 lines max) and a git `ref` |
+| Many repos, filters | `search_code(repo="*")` or a list; `path`, `exclude_path` globs and `language` | One repo per question (docs list no multi-repo option) | `filterByRepoIds` and `filterByLanguages` on `search_code`; `repo:`, `file:`, `lang:` and `-` negation in its query syntax |
 
 Facts from each project's own docs, read 2026-12-09 (Sourcebot tool list re-read
-2026-12-15). DeepWiki is the easiest if your
+2026-12-15; filter rows read 2026-12-17 from Sourcebot's
+[search syntax](https://docs.sourcebot.dev/docs/features/search/syntax-reference.md) and
+[`@sourcebot/mcp`](https://www.npmjs.com/package/%40sourcebot%2Fmcp) pages). DeepWiki is the easiest if your
 repo is public and you are happy with a hosted service. Sourcebot is a fuller code
 search platform. This project is the small, local option that works offline after the
 first build and adds semantic search on top of keyword search.

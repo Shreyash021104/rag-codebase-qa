@@ -1,5 +1,7 @@
 # Contributing
 
+Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## `main` is protected
 
 Every change goes through a pull request, and the `test` CI check must pass before
@@ -22,11 +24,12 @@ branch off `main`, open a PR into `main`.
 
 - Add a language to the chunker's extension map (`app/chunker.py`) and a test question
   for it in the eval set.
-- Auto-refresh: re-check a repo's commit when it is searched and it was last synced
-  more than N hours ago (`app/ingest.py`'s `sync_repo` already does the work).
-- Stream the LLM response for lower perceived latency.
-- Add an MCP tool (`app/mcp_server.py`), for example `get_file(repo, path, start, end)`,
-  with a test in `tests/test_mcp.py`.
+- Add a `symbol` filter to `SearchFilter` (`app/retrieval.py`) so a search can be
+  narrowed to chunks whose symbol name matches a glob, with a test in
+  `tests/test_search_filters.py`.
+- Show how many chunks each repo has per language in `GET /api/repos`, so the UI can
+  suggest values for the language filter.
+- Let MCP `list_files` take `repo="*"`, like `search_code` does.
 
 ## License
 
