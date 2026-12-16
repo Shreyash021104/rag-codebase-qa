@@ -155,6 +155,20 @@ jobs:
           curl -sf -X PATCH http://localhost:8000/api/repos/1 -H "Content-Type: application/json" -d '{"auto_refresh": false}' \
             | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auto_refresh'] is False, d; print('pinned')"
 
+      - name: Search across repos with filters, then remove the repo
+        run: |
+          H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
+          curl -sf -G http://localhost:8000/api/search --data-urlencode "q=how does the page render" -d exclude='*.md' -d limit=12 \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); s=d['sources']; print(len(s), 'hits'); assert s and all(x['repo']=='holi' and not x['file_path'].endswith('.md') for x in s), d"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -G http://localhost:8000/api/search -d q=x -d lang=klingon)
+          [ "$code" = "400" ] || { echo "unknown language gave $code"; exit 1; }
+          out=$(curl -sf -X POST http://localhost:8000/mcp $H \
+            -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search_code","arguments":{"repo":"*","query":"page render","limit":2}}}')
+          echo "$out" | python3 -c "import json,sys; t=json.load(sys.stdin)['result']['content'][0]['text']; print(t[:300]); assert 'across 1 repo(s) (holi)' in t, t"
+          curl -sf -X DELETE http://localhost:8000/api/repos/1 | python3 -c "import json,sys; assert json.load(sys.stdin)['name']=='holi'"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/repos/1)
+          [ "$code" = "404" ] || { echo "removed repo still answers $code"; exit 1; }
+
       - name: Tear down
         if: always()
         run: docker compose down -v
