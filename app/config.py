@@ -84,6 +84,17 @@ ALLOWED_GIT_HOSTS = [
     if h.strip()
 ]
 
+# Private repos. Comma-separated host=token pairs, for example
+#   GIT_TOKENS=github.com=github_pat_xxx,gitlab.com=glpat-xxx
+# Use host=username:token for hosts with no standard token username
+# (Codeberg, self-hosted Gitea/Forgejo/GitLab). The token stays in this
+# process: it is handed to git through a host-scoped credential helper, never
+# put in a clone URL, the database, the UI or an error message, and git only
+# uses it when the host asks for a login, so public repos are unaffected.
+# Use a read-only token limited to the repos you want indexed (GitHub
+# fine-grained PAT: Contents and Metadata, read-only).
+GIT_TOKENS = os.environ.get("GIT_TOKENS", "")
+
 # MCP endpoint (/mcp). Optional bearer token: when set, every MCP request must
 # send "Authorization: Bearer <token>". Leave empty for a localhost-only setup.
 MCP_AUTH_TOKEN = os.environ.get("MCP_AUTH_TOKEN", "")

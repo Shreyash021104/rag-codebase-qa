@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from . import ingest, llm, repos
+from . import git_auth, ingest, llm, repos
 from .config import AUTO_REFRESH_HOURS, MCP_AUTH_TOKEN
 from .db import init_schema
 from .mcp_server import build_http_app, mcp
@@ -16,6 +16,8 @@ from .mcp_server import build_http_app, mcp
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Fail at startup, not on the first private clone, if GIT_TOKENS is malformed.
+    git_auth.credentials()
     init_schema()
     repos.recover_interrupted_jobs()
     # The MCP transport keeps a task group for in-flight requests; it has to
@@ -53,6 +55,9 @@ def health():
         "llm_configured": llm.llm_available(),
         "mcp_path": "/mcp",
         "auto_refresh_hours": AUTO_REFRESH_HOURS if AUTO_REFRESH_HOURS > 0 else None,
+        # Hosts that have a token in GIT_TOKENS (never the tokens themselves),
+        # so the UI can say which private repos this server can index.
+        "private_repo_hosts": git_auth.hosts(),
     }
 
 
