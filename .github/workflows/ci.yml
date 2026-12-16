@@ -85,7 +85,11 @@ jobs:
           for i in $(seq 1 60); do
             status=$(curl -sf http://localhost:8000/api/repos/1 | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])" || echo pending)
             echo "status: $status"
-            [ "$status" = "ready" ] && exit 0
+            if [ "$status" = "ready" ]; then
+              # A public repo must not be marked private (no login was asked for).
+              curl -sf http://localhost:8000/api/repos/1 | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['private'] is False, d"
+              exit 0
+            fi
             [ "$status" = "failed" ] && { docker compose logs app; exit 1; }
             sleep 5
           done
@@ -135,7 +139,7 @@ jobs:
       - name: Auto-refresh a stale repo on search, then pin it
         run: |
           H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
-          curl -sf http://localhost:8000/health | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auto_refresh_hours'] == 24, d"
+          curl -sf http://localhost:8000/health | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auto_refresh_hours'] == 24, d; assert d['private_repo_hosts'] == [], d"
           # Pretend the last check was 30 hours ago.
           docker compose exec -T db psql -U postgres -d rag_codebase -c \
             "UPDATE repos SET checked_at = now() - interval '30 hours' WHERE id = 1"
