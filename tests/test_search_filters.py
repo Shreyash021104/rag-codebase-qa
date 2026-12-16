@@ -294,20 +294,24 @@ def test_narrow_filter_still_fills_the_page_on_a_large_hnsw_index(monkeypatch, i
         c = db.get_conn()
         c.execute("SET enable_seqscan = off")
         c.execute("SET enable_sort = off")  # rules out "scan by repo, then sort"
+        c.execute("SET hnsw.ef_search = 10")  # fewer candidates: the loss is certain
         return c
 
     conn = index_conn()
     try:
         qvec = rng.standard_normal(EMBEDDING_DIM).astype(np.float32)
-        plain = conn.execute(
+        plain_sql = (
             "SELECT id FROM chunks WHERE repo_id = 1 AND file_path ~ '^lib/' "
-            "ORDER BY embedding <=> %s LIMIT 20",
-            (qvec,),
-        ).fetchall()
+            "ORDER BY embedding <=> %s LIMIT 20"
+        )
+        plan = " ".join(r[0] for r in conn.execute("EXPLAIN " + plain_sql, (qvec,)).fetchall())
+        plain = conn.execute(plain_sql, (qvec,)).fetchall()
         supported = retrieval._supports_iterative_scan(conn)
     finally:
         conn.close()
-    assert len(plain) < 20  # the problem: HNSW filtered after its top-40
+    if "idx_chunks_embedding" in plan:
+        # The problem: HNSW applies the filter after its candidate list.
+        assert len(plain) < 20, plan
 
     if iterative and not supported:
         pytest.skip("pgvector < 0.8 has no iterative scan")
