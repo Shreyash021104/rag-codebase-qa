@@ -1,6 +1,7 @@
 # RAG-Powered Codebase Q&A Assistant
 
-Paste a public GitHub repo, wait a few seconds for indexing, then ask questions in
+Paste a GitHub repo (public, or your own private one with a read-only token), wait a
+few seconds for indexing, then ask questions in
 plain English — "how does the token bucket refill?", "where is send_file
 implemented?" — and get answers grounded in the actual code, citing real files and
 line numbers instead of hallucinated generalities.
@@ -29,6 +30,10 @@ top of the retrieved code? Set a free [Groq](https://console.groq.com) key first
 `export GROQ_API_KEY=...` then `docker compose up`.
 
 Prefer a manual (non-Docker) setup? See [Running locally](#running-locally).
+
+The compose file publishes the app on `127.0.0.1:8000` only, because the web UI has no
+login. To reach it from another machine, change the `ports` line and put an
+authenticating proxy in front (see [SECURITY.md](SECURITY.md)).
 
 ## Use it from your AI coding agent (MCP)
 
@@ -225,12 +230,59 @@ curl -N -X POST http://localhost:8000/api/repos/1/ask/stream \
 Bad input (unknown repo, repo not ready, empty question) gets a normal 4xx JSON error
 before the stream starts. The non-streaming `POST /api/repos/{id}/ask` still works.
 
+## Private repos: your own code, with a token that stays on the server
+
+Give the server a read-only token and it can index private repos on that host, from the
+web UI or from your agent's `index_repo`:
+
+```bash
+# GitHub fine-grained token: pick only the repos you want, permissions
+# Contents: Read-only and Metadata: Read-only. Nothing else.
+export GIT_TOKENS=github.com=github_pat_xxx
+docker compose up
+```
+
+Several hosts: `GIT_TOKENS=github.com=github_pat_xxx,gitlab.com=glpat-xxx`. For a host
+with no standard token username (Codeberg, a self-hosted Gitea, Forgejo or GitLab) write
+`host=username:token`, and add a self-hosted host to `ALLOWED_GIT_HOSTS` too.
+
+<p align="center"><img src="docs/private-repos.png" alt="The repo list: a public repo, and a repo cloned from a server that required a login, marked 'private'. Above it: 'Private repos work on 127.0.0.1, github.com (token set on the server)'." width="80%"></p>
+
+The screenshot is from a sandbox run: "payments-service" is a copy of pallets/click
+served by a local git server that requires a login, which is how the tests check this
+feature too (huggingface.co and private GitHub access are not available there).
+
+How the token is handled:
+
+- **Never in a URL.** It is not part of any clone URL, so it cannot end up in the
+  database, the UI, an MCP reply or an error message. URLs with credentials in them are
+  still refused. Error text is scrubbed for the token as a second line of defense.
+- **Only when the host asks.** Git gets a credential helper scoped to exactly one host
+  (`credential.https://github.com.helper`). Git calls it only after the host answers
+  "401, log in", so public repos are still cloned anonymously, and git does not offer
+  the token to any other host.
+- **Not on the command line.** The helper is passed through `GIT_CONFIG_COUNT`
+  environment variables, not `git -c ...`, because any user on the machine can read
+  command lines with `ps`. The helper reads the token from an environment variable too,
+  and ignores git's requests to store it.
+- **You can see which repos needed it.** A repo the host asked a login for is marked
+  **private** in the UI, `private: true` in the API and `(private)` in MCP
+  `list_repos`. `/health` lists the hosts that have a token (never the tokens).
+- **Clear failures.** A private repo on a host with no token fails with "github.com
+  asked for a login: the repo is private or does not exist. To index private repos, set
+  GIT_TOKENS=github.com=...". A wrong or expired token says the token was rejected.
+
+Once indexed, a private repo's code is served by this server like any other, and the web
+UI and REST API have no login. Keep the server on localhost (the compose default) or
+behind an authenticating proxy, and set `MCP_AUTH_TOKEN` if `/mcp` is reachable from
+other machines.
+
 ### How this compares
 
 | | This project | [DeepWiki MCP](https://docs.devin.ai/work-with-devin/deepwiki-mcp) | [Sourcebot MCP](https://docs.sourcebot.dev/docs/more/mcp-server) |
 |---|---|---|---|
 | Runs where | Your machine (`docker compose up`) | Hosted by Cognition | Your Sourcebot instance |
-| Which repos | Any public repo on an allowed host, indexed on demand | Public repos only on the free service; private needs a Devin account | Repos configured in Sourcebot |
+| Which repos | Any public repo on an allowed host, indexed on demand; private repos with a read-only token in `GIT_TOKENS` | Public repos only on the free service; private needs a Devin account and API key | Repos configured in Sourcebot; private via a token in the connection config |
 | Needs | Docker. No API key for search | Nothing (free, no auth) | Node 18+, a running Sourcebot, and auth disabled on it |
 | Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Regex and glob code search (`grep`, `glob`) |
 | Read a file | `read_file` with a line range, at the indexed commit (500 lines per call) | Wiki pages, not source files | `read_file` with `offset`/`limit` (500 lines max) and a git `ref` |
@@ -435,6 +487,7 @@ All optional, via environment variables or `.env` (see `.env.example`):
 |---|---|---|
 | `GROQ_API_KEY` / `ANTHROPIC_API_KEY` | empty | Prose answers. Without one you get cited excerpts. |
 | `EMBEDDING_PROVIDER` | `local` | `local` (bge-small, no key) or `gemini` |
+| `GIT_TOKENS` | empty | Private repos: `host=token` pairs, comma-separated (`host=username:token` for other hosts). Used only when the host asks for a login. |
 | `ALLOWED_GIT_HOSTS` | `github.com,gitlab.com,codeberg.org,bitbucket.org` | Hosts the indexer may clone from. `*` allows any https host. |
 | `AUTO_REFRESH_HOURS` | `24` | A search refreshes a repo in the background once its last check is older than this. `0` turns it off. |
 | `AUTO_REFRESH_MAX_JOBS` | `2` | Most auto-refreshes that clone and embed at the same time |

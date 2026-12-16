@@ -7,6 +7,25 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Private repos. Set `GIT_TOKENS` (`github.com=github_pat_xxx`, several hosts
+  comma-separated, `host=username:token` for other hosts) and the server can index and
+  refresh private repos from the web UI, the API and MCP `index_repo`. Git gets the
+  token through a host-scoped credential helper passed in environment variables, so it
+  is never in a URL, the database, a reply, an error or a command line, and it is only
+  used when the host asks for a login.
+- Repos that needed a login are marked **private** in the UI, `private` in the API
+  (`repos.private`, migrated in place) and `(private)` in MCP `list_repos`, which also
+  says which hosts have a token. `/health` returns `private_repo_hosts`.
+- Clear errors for private repos: no token for the host, or a token the host rejected.
+- `.github/workflows/release.yml`: on a `v*` tag, runs the tests and publishes the
+  container image to GHCR (`ghcr.io/shreyash021104/rag-codebase-qa`). Nothing runs until
+  a tag is pushed.
+
+### Changed
+- `docker compose` now publishes the app on `127.0.0.1:8000` instead of every network
+  interface, because the UI has no login and may now hold private code.
+- Git failures are stored as `git clone failed: <git's message>` instead of the full
+  command line.
 - Auto-refresh on stale search. When a repo is searched or asked about and its last
   check against the remote is older than `AUTO_REFRESH_HOURS` (default 24), the request
   is answered from the current index and an incremental refresh starts in the
