@@ -28,7 +28,10 @@ server has indexed. Typical flow: list_repos to see what is indexed; if the \
 repo you need is missing, index_repo(url) and poll get_repo until status is \
 'ready'; then search_code(repo, query) for ranked excerpts with file:line \
 citations (each result also carries a link to those lines on the code host, \
-pinned to the indexed commit, which you can show the user). Indexes keep \
+pinned to the indexed commit, which you can show the user). search_code also \
+takes repo='*' (or 'a,b') to search several repos in one ranked list, and \
+path / exclude_path globs and a language to narrow results (path='src/**', \
+exclude_path='tests/', language='python'). Indexes keep \
 themselves current: when a search finds the last check older than the \
 server's auto-refresh window, a refresh starts in the background and the \
 reply says so; results meanwhile come from the previous commit. To force it \
@@ -217,31 +220,92 @@ def refresh_repo(repo: str) -> str:
     return f"{kind} started: id={started['id']} {started['name']}. Poll get_repo('{started['id']}')."
 
 
+def _filter_line(filters) -> str:
+    if not filters:
+        return ""
+    bits = []
+    if filters.paths:
+        bits.append("path " + " or ".join(filters.paths))
+    if filters.exclude:
+        bits.append("not " + " or ".join(filters.exclude))
+    if filters.languages:
+        bits.append("language " + " or ".join(filters.languages))
+    return "Filtered to " + "; ".join(bits) + "."
+
+
+def _format_many(result: dict) -> str:
+    names = ", ".join(r["name"] for r in result["repos"])
+    sources = result["sources"]
+    if not sources:
+        return f"No relevant code found in: {names}."
+    parts = [f"{len(sources)} result(s) across {len(result['repos'])} repo(s) ({names}), best first:"]
+    for i, s in enumerate(sources, 1):
+        symbol = f" ({s['symbol']})" if s["symbol"] else ""
+        link = f"  {s['url']}" if s.get("url") else ""
+        parts.append(
+            f"[{i}] {s['repo']}: {s['file_path']}:{s['start_line']}-{s['end_line']}{symbol}{link}\n"
+            f"```\n{s['content']}\n```"
+        )
+    return "\n\n".join(parts)
+
+
 @mcp.tool(annotations=READ)
-def search_code(repo: str, query: str, limit: int = 8) -> str:
-    """Find the code most relevant to a question or identifier in an indexed
-    repository. Combines semantic search and exact-identifier keyword search,
-    so both "how are retries handled?" and "parseConfig" work. Returns ranked
-    excerpts with file:line citations. No LLM key needed."""
+def search_code(
+    repo: str,
+    query: str,
+    limit: int = 8,
+    path: str = "",
+    exclude_path: str = "",
+    language: str = "",
+) -> str:
+    """Find the code most relevant to a question or identifier. Combines
+    semantic search and exact-identifier keyword search, so both "how are
+    retries handled?" and "parseConfig" work. Returns ranked excerpts with
+    file:line citations. No LLM key needed.
+
+    repo: one repo (id, name, owner/name or URL), several separated by commas
+      ("flask,werkzeug"), or "*" for every indexed repo. Multi-repo results
+      are one ranked list and each result names its repo.
+    limit: results to return, 1-20.
+    path: only files matching these globs, comma-separated ("src/**",
+      "*.py", "api/,lib/"). A pattern without "/" also matches file names.
+    exclude_path: skip files matching these globs ("tests/,*_test.go").
+    language: only these languages ("python", "ts,go"). Docs and config
+      files have no language; filter them with path ("*.md")."""
     try:
-        r = repos.resolve_repo(repo)
-        repos._require_ready(r)
-        fresh = repos.ensure_fresh(r)
-        sources = repos.search(r, query, limit=max(1, min(limit, 20)))
+        filters = repos.parse_filters(path, exclude_path, language)
+        refs = [r for r in (x.strip() for x in repo.split(",")) if r]
+        if len(refs) == 1 and refs[0].lower() not in ("*", "all"):
+            r = repos.resolve_repo(refs[0])
+            repos._require_ready(r)
+            fresh = repos.ensure_fresh(r)
+            sources = repos.search(r, query, limit=limit, filters=filters)
+            text = _format_sources(r, sources)
+            note = freshness_note(fresh)
+        else:
+            result = repos.search_many(refs, query, limit=limit, filters=filters)
+            text = _format_many(result)
+            note = "\n".join(
+                f"[{name}] {freshness_note(f)}" for name, f in result["freshness"].items()
+                if freshness_note(f)
+            )
     except repos.RepoError as exc:
         return _err(exc)
-    return _with_note(freshness_note(fresh), _format_sources(r, sources))
+    flt = _filter_line(filters)
+    return _with_note(note, f"{flt}\n{text}" if flt else text)
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
-def ask_codebase(repo: str, question: str) -> str:
+def ask_codebase(repo: str, question: str, path: str = "", language: str = "") -> str:
     """Answer a question about an indexed repository in prose with file:line
     citations. Needs an LLM key configured on the server (Groq or Anthropic);
     without one it returns the retrieved excerpts instead, which is what
-    search_code returns too."""
+    search_code returns too. Optional path globs and language narrow the
+    code the answer is built from, as in search_code."""
     try:
+        filters = repos.parse_filters(path, None, language)
         r = repos.resolve_repo(repo)
-        result = repos.ask(r, question)
+        result = repos.ask(r, question, filters)
     except repos.RepoError as exc:
         return _err(exc)
     note = freshness_note(result.freshness)

@@ -16,7 +16,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from . import ingest, llm, retrieval
-from .config import ALLOWED_GIT_HOSTS, AUTO_REFRESH_HOURS, AUTO_REFRESH_MAX_JOBS
+from .chunker import EXTENSION_LANGUAGES
+from .config import (
+    ALLOWED_GIT_HOSTS,
+    AUTO_REFRESH_HOURS,
+    AUTO_REFRESH_MAX_JOBS,
+    FUSED_TOP_K,
+)
 from .db import get_conn
 
 log = logging.getLogger(__name__)
@@ -169,6 +175,34 @@ def claim_refresh(repo_id: int) -> tuple[dict, str]:
         )
     repo = row_to_dict(row)
     return repo, ("refresh" if repo["status"] == "syncing" else "index")
+
+
+def delete_repo(repo_id: int) -> dict:
+    """Remove a repo and everything indexed for it (chunks, file text).
+
+    Only a repo at rest (ready or failed) can be removed: a running clone or
+    refresh would otherwise write rows for a repo that no longer exists. The
+    status check and the delete are one statement, so a refresh that starts
+    at the same moment either wins (and this returns 409) or never starts.
+    """
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"DELETE FROM repos WHERE id = %s AND status IN ('ready', 'failed') "
+            f"RETURNING {REPO_COLUMNS}",
+            (repo_id,),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if row is None:
+        current = get_repo(repo_id)  # raises 404 if it doesn't exist
+        raise RepoError(
+            f"Repo is busy (status: {current['status']}); remove it when that finishes", 409
+        )
+    retrieval._bm25_cache.pop(repo_id, None)
+    ingest.remove_clone(repo_id)
+    return row_to_dict(row)
 
 
 def recover_interrupted_jobs() -> None:
@@ -397,26 +431,147 @@ def _require_ready(repo: dict) -> None:
         raise RepoError(f"Repo is not ready yet (status: {repo['status']}){detail}", 409)
 
 
-def search(repo: dict, query: str, limit: int | None = None) -> list[dict]:
+# ---------- search filters and cross-repo search ----------
+
+# Languages a filter can name: the chunker's own names, plus the file
+# extensions people actually type ("py", "ts"). Markdown, YAML and other
+# text files are indexed without a language, so filter those by path
+# ("*.md", "docs/").
+LANGUAGES = sorted(set(EXTENSION_LANGUAGES.values()))
+_LANGUAGE_ALIASES = {ext.lstrip("."): lang for ext, lang in EXTENSION_LANGUAGES.items()}
+_LANGUAGE_ALIASES.update({"js": "javascript", "ts": "typescript", "golang": "go",
+                          "c#": "csharp", "c++": "cpp", "shell": "bash", "sh": "bash"})
+MAX_FILTER_PATTERNS = 10
+MAX_PATTERN_CHARS = 200
+MAX_SEARCH_RESULTS = 20
+
+
+def _split(value: str | list[str] | None) -> list[str]:
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else str(value).split(",")
+    return [i.strip() for i in items if i and i.strip()]
+
+
+def parse_filters(
+    path: str | list[str] | None = None,
+    exclude: str | list[str] | None = None,
+    language: str | list[str] | None = None,
+) -> retrieval.SearchFilter:
+    """Build a SearchFilter from what a caller typed. Each argument is a
+    comma-separated string or a list: path="src/**,lib/", exclude="*_test.go",
+    language="py,ts". Raises RepoError on anything we cannot honour, so the
+    caller hears about a typo instead of getting silently unfiltered results."""
+    paths, excludes = _split(path), _split(exclude)
+    for pats in (paths, excludes):
+        if len(pats) > MAX_FILTER_PATTERNS:
+            raise RepoError(f"At most {MAX_FILTER_PATTERNS} path patterns per filter")
+        for p in pats:
+            if len(p) > MAX_PATTERN_CHARS:
+                raise RepoError(f"Path pattern longer than {MAX_PATTERN_CHARS} characters")
+    languages: list[str] = []
+    for raw in _split(language):
+        name = raw.lower()
+        name = _LANGUAGE_ALIASES.get(name, name)
+        if name not in LANGUAGES:
+            raise RepoError(
+                f"Unknown language '{raw}'. Use one of: {', '.join(LANGUAGES)}. "
+                "Docs and config files have no language; filter them by path (\"*.md\")."
+            )
+        if name not in languages:
+            languages.append(name)
+    return retrieval.SearchFilter(paths=paths, exclude=excludes, languages=languages)
+
+
+def _top_k(limit: int | None) -> int:
+    if limit is None:
+        return FUSED_TOP_K
+    return max(1, min(int(limit), MAX_SEARCH_RESULTS))
+
+
+def search(
+    repo: dict,
+    query: str,
+    limit: int | None = None,
+    filters: retrieval.SearchFilter | None = None,
+) -> list[dict]:
     """Ranked sources for a query. Does not trigger auto-refresh by itself;
     front doors call ensure_fresh() first so they can tell the user."""
     _require_ready(repo)
     query = (query or "").strip()
     if not query:
         raise RepoError("Question must not be empty")
-    chunks = retrieval.search(repo["id"], query)
-    if limit is not None:
-        chunks = chunks[: max(1, limit)]
+    chunks = retrieval.search(repo["id"], query, filters, top_k=_top_k(limit))
     return [_to_source(repo, c) for c in chunks]
 
 
-def ask(repo: dict, question: str) -> AskResult:
+def resolve_scope(refs: str | list[str] | None) -> list[dict]:
+    """The repos a cross-repo search covers.
+
+    None, "", "*" or "all" means every searchable repo. Otherwise a list (or
+    comma-separated string) of ids, names, owner/name or URLs, each resolved
+    like resolve_repo. Asking for a repo that exists but is still indexing is
+    an error, so an agent is not told "nothing found" about code it never
+    searched.
+    """
+    wanted = _split(refs)
+    if not wanted or any(w.lower() in ("*", "all") for w in wanted):
+        scope = [r for r in list_repos() if r["status"] in SEARCHABLE]
+        if not scope:
+            raise RepoError("No indexed repo is ready to search yet. Index one first.", 409)
+        return scope
+    scope: list[dict] = []
+    for ref in wanted:
+        repo = resolve_repo(ref)
+        _require_ready(repo)
+        if all(r["id"] != repo["id"] for r in scope):
+            scope.append(repo)
+    return scope
+
+
+def search_many(
+    refs: str | list[str] | None,
+    query: str,
+    limit: int | None = None,
+    filters: retrieval.SearchFilter | None = None,
+) -> dict:
+    """One ranked list across several repos (all ready repos by default).
+
+    Each source carries the repo it came from. Stale repos start their
+    background refresh like a single-repo search does; the freshness notes
+    come back per repo for the ones that have something to say.
+    """
+    query = (query or "").strip()
+    if not query:
+        raise RepoError("Query must not be empty")
+    scope = resolve_scope(refs)
+    notes = {}
+    for repo in scope:
+        fresh = ensure_fresh(repo)
+        if fresh.get("auto_refresh_started") or fresh.get("refreshing") or fresh.get("stale"):
+            notes[repo["name"]] = fresh
+    by_id = {r["id"]: r for r in scope}
+    chunks = retrieval.search(list(by_id), query, filters, top_k=_top_k(limit))
+    sources = []
+    for c in chunks:
+        repo = by_id[c.repo_id]
+        sources.append({**_to_source(repo, c), "repo": repo["name"], "repo_id": repo["id"]})
+    return {
+        "query": query,
+        "repos": [{"id": r["id"], "name": r["name"], "commit": r.get("commit_sha")} for r in scope],
+        "filters": filters.to_dict() if filters else None,
+        "sources": sources,
+        "freshness": notes,
+    }
+
+
+def ask(repo: dict, question: str, filters: retrieval.SearchFilter | None = None) -> AskResult:
     _require_ready(repo)
     question = (question or "").strip()
     if not question:
         raise RepoError("Question must not be empty")
     fresh = ensure_fresh(repo)
-    chunks = retrieval.search(repo["id"], question)
+    chunks = retrieval.search(repo["id"], question, filters)
     sources = [_to_source(repo, c) for c in chunks]
     answer = None
     if chunks and llm.llm_available():
@@ -424,7 +579,9 @@ def ask(repo: dict, question: str) -> AskResult:
     return AskResult(question, answer, llm.llm_available(), sources, fresh)
 
 
-def ask_stream(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
+def ask_stream(
+    repo: dict, question: str, filters: retrieval.SearchFilter | None = None
+) -> Iterator[tuple[str, dict]]:
     """Answer a question as a stream of (event, data) pairs for the web UI.
 
     Order: one "sources" event as soon as retrieval finishes (so the user can
@@ -440,17 +597,19 @@ def ask_stream(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
     question = (question or "").strip()
     if not question:
         raise RepoError("Question must not be empty")
-    return _ask_events(repo, question)
+    return _ask_events(repo, question, filters)
 
 
-def _ask_events(repo: dict, question: str) -> Iterator[tuple[str, dict]]:
+def _ask_events(
+    repo: dict, question: str, filters: retrieval.SearchFilter | None = None
+) -> Iterator[tuple[str, dict]]:
     started = time.perf_counter()
 
     def ms() -> int:
         return round((time.perf_counter() - started) * 1000)
 
     fresh = ensure_fresh(repo)
-    chunks = retrieval.search(repo["id"], question)
+    chunks = retrieval.search(repo["id"], question, filters)
     has_llm = llm.llm_available()
     yield "sources", {
         "question": question,

@@ -38,6 +38,14 @@ class CreateRepoRequest(BaseModel):
 
 class AskRequest(BaseModel):
     question: str
+    # Optional filters, same meaning as on /api/search: comma-separated globs
+    # or language names, for example path="src/**", language="py".
+    path: str | list[str] | None = None
+    exclude: str | list[str] | None = None
+    language: str | list[str] | None = None
+
+    def filters(self):
+        return repos.parse_filters(self.path, self.exclude, self.language)
 
 
 class UpdateRepoRequest(BaseModel):
@@ -58,7 +66,35 @@ def health():
         # Hosts that have a token in GIT_TOKENS (never the tokens themselves),
         # so the UI can say which private repos this server can index.
         "private_repo_hosts": git_auth.hosts(),
+        # Names the `language` search filter accepts.
+        "languages": repos.LANGUAGES,
     }
+
+
+@app.get("/api/search")
+def search_all(
+    q: str,
+    repos_: str = Query("", alias="repos"),
+    path: str = "",
+    exclude: str = "",
+    lang: str = "",
+    limit: int = Query(10, ge=1, le=repos.MAX_SEARCH_RESULTS),
+):
+    """One ranked search across several indexed repos (all ready ones when
+    `repos` is empty), with optional filters:
+
+    - repos:   comma-separated ids or names ("1,flask" or "pallets/flask")
+    - path:    comma-separated globs a file must match ("src/**,*.py")
+    - exclude: comma-separated globs a file must not match ("tests/,*_test.go")
+    - lang:    comma-separated languages ("python,ts")
+
+    Retrieval only, so it needs no LLM key. Every source names its repo.
+    """
+    try:
+        filters = repos.parse_filters(path, exclude, lang)
+        return repos.search_many(repos_, q, limit, filters)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
 
 
 @app.post("/api/repos", status_code=201)
@@ -94,6 +130,15 @@ def update_repo(repo_id: int, body: UpdateRepoRequest):
         raise _http_error(exc) from None
 
 
+@app.delete("/api/repos/{repo_id}")
+def delete_repo(repo_id: int):
+    """Remove a repo and its index. 409 while it is indexing or refreshing."""
+    try:
+        return repos.delete_repo(repo_id)
+    except repos.RepoError as exc:
+        raise _http_error(exc) from None
+
+
 @app.post("/api/repos/{repo_id}/refresh", status_code=202)
 def refresh_repo(repo_id: int, background: BackgroundTasks):
     """Pull the latest commit and re-index only what changed."""
@@ -109,7 +154,7 @@ def refresh_repo(repo_id: int, background: BackgroundTasks):
 def ask(repo_id: int, body: AskRequest):
     try:
         repo = repos.get_repo(repo_id)
-        return repos.ask(repo, body.question).to_dict()
+        return repos.ask(repo, body.question, body.filters()).to_dict()
     except repos.RepoError as exc:
         raise _http_error(exc) from None
 
@@ -164,7 +209,7 @@ def ask_stream(repo_id: int, body: AskRequest):
     """
     try:
         repo = repos.get_repo(repo_id)
-        events = repos.ask_stream(repo, body.question)
+        events = repos.ask_stream(repo, body.question, body.filters())
     except repos.RepoError as exc:
         raise _http_error(exc) from None
     return StreamingResponse(
