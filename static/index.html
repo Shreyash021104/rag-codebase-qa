@@ -158,14 +158,37 @@
     details.source summary { flex-wrap: wrap; word-break: break-all; }
     .repo .meta { margin-left: 0; }
   }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .topbar .who { color: var(--text-dim); font-size: 13px; white-space: nowrap; }
+  .topbar .who button { margin-left: 8px; padding: 4px 10px; font-size: 13px; }
+  input[type=password] {
+    flex: 1; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    font: inherit;
+  }
+  #login-panel .err { color: var(--red); font-size: 14px; min-height: 1.4em; margin: 8px 0 0; }
+  body.locked .needs-login { display: none !important; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>Codebase Q&amp;A</h1>
+  <div class="topbar">
+    <h1>Codebase Q&amp;A</h1>
+    <span class="who" id="who" hidden>Logged in<button type="button" class="secondary" id="logout-btn">Log out</button></span>
+  </div>
   <p class="sub">Paste a GitHub, GitLab, Codeberg or Bitbucket repo URL, wait for indexing, then ask questions about the code — answers cite real files and line numbers.</p>
 
-  <div class="panel">
+  <div class="panel" id="login-panel" hidden>
+    <h2>Log in</h2>
+    <p class="hint">This server is password protected. Ask whoever runs it for the password.</p>
+    <form class="row" id="login-form">
+      <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" aria-label="Password" required>
+      <button type="submit" id="login-btn">Log in</button>
+    </form>
+    <p class="err" id="login-err" role="alert"></p>
+  </div>
+
+  <div class="panel needs-login">
     <form class="row" id="repo-form">
       <input type="url" id="repo-url" placeholder="https://github.com/user/repo" required>
       <button type="submit">Index repo</button>
@@ -174,7 +197,7 @@
     <div id="repo-list"></div>
   </div>
 
-  <div class="panel">
+  <div class="panel needs-login">
     <details class="agent" id="agent-panel">
       <summary>Connect your AI agent (MCP)</summary>
       <p>Let Claude Code, Cursor or VS Code search the repos you index here, so the agent reads the real code instead of guessing. Retrieval runs on this server, so no LLM key is needed.</p>
@@ -182,12 +205,13 @@
       <div class="cmd"><pre id="cmd-claude"></pre><button type="button" data-copy="cmd-claude">Copy</button></div>
       <p>Cursor (<code>.cursor/mcp.json</code>) or VS Code (<code>.vscode/mcp.json</code>: rename <code>mcpServers</code> to <code>servers</code> and add <code>"type": "http"</code>):</p>
       <div class="cmd"><pre id="cmd-json"></pre><button type="button" data-copy="cmd-json">Copy</button></div>
+      <p class="hint" id="mcp-auth-hint" hidden>This server has a login, so the agent sends a token: replace <code>&lt;token&gt;</code> with the server's password, its <code>API_TOKEN</code>, or its <code>MCP_AUTH_TOKEN</code> if one is set. Keep it out of files you commit.</p>
       <p>Tools the agent gets:</p>
       <div class="tools">search_code(repo or "*", query, path, exclude_path, language) &middot; ask_codebase(repo, question) &middot; index_repo(url) &middot; read_file(repo, path, start_line, end_line) &middot; list_files(repo, pattern) &middot; refresh_repo(repo) &middot; get_repo(repo) &middot; list_repos()</div>
     </details>
   </div>
 
-  <div class="panel" id="search-panel" hidden>
+  <div class="panel needs-login" id="search-panel" hidden>
     <h2>Search across repos</h2>
     <form class="row" id="search-form">
       <input type="text" id="search-q" placeholder='an identifier or a question, e.g. "retry backoff"' required>
@@ -206,7 +230,7 @@
     <div id="search-result"></div>
   </div>
 
-  <div class="panel" id="ask-panel" hidden>
+  <div class="panel needs-login" id="ask-panel" hidden>
     <form class="row" id="ask-form">
       <input type="text" id="question" placeholder='e.g. "where is authentication handled?"' required>
       <button type="submit" id="ask-btn">Ask</button>
@@ -258,9 +282,66 @@ async function api(path, opts) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" }, ...opts,
   });
-  if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+  if (res.status === 401 && path !== "/api/login") { showLogin("Your session ended. Log in again."); throw new Error("login required"); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
   return res.json();
 }
+
+// Login (only when the server sets APP_PASSWORD). The page itself holds no
+// data; every panel stays hidden until /api/session says we are in.
+let authRequired = false;
+function showLogin(message) {
+  clearTimeout(pollTimer);
+  document.body.classList.add("locked");
+  $("#login-panel").hidden = false;
+  $("#who").hidden = true;
+  $("#login-err").textContent = message || "";
+  $("#login-password").focus();
+}
+function unlock() {
+  document.body.classList.remove("locked");
+  $("#login-panel").hidden = true;
+  $("#who").hidden = !authRequired;
+  $("#mcp-auth-hint").hidden = !authRequired;
+  setMcpSnippets();
+  refreshRepos();
+  showPrivateHint();
+}
+async function startSession() {
+  let s;
+  try {
+    s = await (await fetch("/api/session")).json();
+  } catch {
+    s = { auth_required: false, authenticated: true };
+  }
+  authRequired = !!s.auth_required;
+  if (s.authenticated) unlock();
+  else showLogin("");
+}
+$("#login-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = $("#login-btn");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: $("#login-password").value }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || res.statusText);
+    $("#login-password").value = "";
+    unlock();
+  } catch (err) {
+    $("#login-err").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+$("#logout-btn").onclick = async () => {
+  try { await fetch("/api/logout", { method: "POST" }); } catch {}
+  showLogin("Logged out.");
+};
 
 function statusChip(repo) {
   const s = escapeHtml(repo.status);
@@ -405,9 +486,14 @@ async function showPrivateHint() {
 // MCP setup snippets use this page's own address, so they're copy-paste
 // correct whether the server runs on localhost:8000 or behind a domain.
 const mcpUrl = `${location.origin}/mcp`;
-$("#cmd-claude").textContent = `claude mcp add --transport http codebase-qa ${mcpUrl}`;
-$("#cmd-json").textContent = JSON.stringify(
-  { mcpServers: { "codebase-qa": { url: mcpUrl } } }, null, 2);
+function setMcpSnippets() {
+  const header = authRequired ? ` --header "Authorization: Bearer <token>"` : "";
+  $("#cmd-claude").textContent = `claude mcp add --transport http codebase-qa ${mcpUrl}${header}`;
+  const server = { url: mcpUrl };
+  if (authRequired) server.headers = { Authorization: "Bearer <token>" };
+  $("#cmd-json").textContent = JSON.stringify({ mcpServers: { "codebase-qa": server } }, null, 2);
+}
+setMcpSnippets();
 for (const btn of document.querySelectorAll("[data-copy]")) {
   btn.onclick = async () => {
     try {
@@ -642,6 +728,7 @@ $("#ask-form").onsubmit = async (e) => {
       body: JSON.stringify({ question: $("#question").value, ...readFilters("a") }),
       signal: askAbort.signal,
     });
+    if (res.status === 401) { showLogin("Your session ended. Log in again."); throw new Error("login required"); }
     if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
     for await (const { event, data } of sseEvents(res)) {
       if (event === "sources") {
@@ -748,8 +835,7 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-refreshRepos();
-showPrivateHint();
+startSession();
 </script>
 </body>
 </html>
