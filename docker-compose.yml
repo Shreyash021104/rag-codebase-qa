@@ -26,8 +26,8 @@ services:
 
   app:
     build: .
-    # Published on this machine only: the web UI and REST API have no login.
-    # To serve other machines, use "8000:8000" behind an authenticating proxy.
+    # Published on this machine only. To serve other machines, set
+    # APP_PASSWORD (below), then use "8000:8000" behind https.
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -38,8 +38,13 @@ services:
       # synthesized prose answer.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      # MCP endpoint for AI agents is at http://localhost:8000/mcp. Set a
-      # token before exposing this port beyond your machine.
+      # Optional login for the web UI, REST API and /mcp (off when empty).
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      API_TOKEN: ${API_TOKEN:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_HOURS: ${SESSION_HOURS:-168}
+      # MCP endpoint for AI agents is at http://localhost:8000/mcp. With
+      # APP_PASSWORD set it needs a bearer token; MCP_AUTH_TOKEN overrides it.
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       # Private repos: host=token pairs, e.g. github.com=github_pat_xxx (a
       # read-only token). Passed through from your shell or .env; never stored.

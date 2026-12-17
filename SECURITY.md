@@ -15,13 +15,24 @@ Only the latest `main` is supported. There are no older release lines yet.
 
 This is a self-hosted tool. The defaults assume it runs on your own machine:
 
-- **No user accounts.** The web UI and `/api` have no login. Anyone who can reach
-  the port can index repos and ask questions. Keep it on localhost or a private
-  network, or put it behind a reverse proxy that does authentication.
+- **Login is off by default.** On localhost (the compose file binds `127.0.0.1:8000`)
+  there is nobody to keep out. Set `APP_PASSWORD` (12+ characters) before anyone else
+  can reach the port: the web UI, every `/api` route, `/docs` and `/mcp` then need a
+  login. Browsers get a signed session cookie (128-bit random id, `HttpOnly`,
+  `SameSite=Strict`, `Secure` on https, `SESSION_HOURS` lifetime, revoked on logout,
+  all invalidated by a password change). Scripts and agents send
+  `Authorization: Bearer <API_TOKEN or APP_PASSWORD>`. Cookie-authenticated writes from
+  another origin are refused (403). Ten wrong passwords from one address in 15 minutes
+  return 429 until the window passes. It is one shared password, not user accounts:
+  everyone with it sees every indexed repo, including private ones.
+  Known limits: logout revocations live in memory (a restart forgets them; the cookie
+  still expires on time, and a password change kills every session); behind a proxy
+  without `--proxy-headers` every client shares one throttle bucket, so a guesser can
+  also slow logins for others (existing sessions and tokens keep working).
 - **MCP endpoint (`/mcp`).** Rejects requests whose `Host` header is not in
-  `MCP_ALLOWED_HOSTS` (DNS-rebinding protection), and requires
-  `Authorization: Bearer <MCP_AUTH_TOKEN>` when that variable is set. Set the token
-  before exposing the port.
+  `MCP_ALLOWED_HOSTS` (DNS-rebinding protection). Requires
+  `Authorization: Bearer <token>` when login is on, or when `MCP_AUTH_TOKEN` is set (that
+  token then replaces the login secrets on `/mcp`).
 - **Which repos can be cloned.** Only `https` URLs on hosts in `ALLOWED_GIT_HOSTS`
   (default: github.com, gitlab.com, codeberg.org, bitbucket.org). URLs with embedded
   credentials, query strings or fragments are refused. This stops the server being
@@ -35,7 +46,7 @@ This is a self-hosted tool. The defaults assume it runs on your own machine:
   repos you mean to index (GitHub fine-grained PAT: Contents and Metadata, read-only).
   Anyone who can reach the server can read indexed private code and can ask it to index
   any other repo the token can read, so keep it on localhost (the compose file binds
-  `127.0.0.1:8000`) or behind authentication.
+  `127.0.0.1:8000`) or set `APP_PASSWORD`.
 - **Indexed code is untrusted input.** Retrieved excerpts are passed to an LLM (when
   a key is configured) and returned to MCP clients. A repo can contain text written to
   manipulate an AI agent (prompt injection). The MCP server tells agents to treat
