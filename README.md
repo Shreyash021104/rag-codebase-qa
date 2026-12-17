@@ -31,9 +31,8 @@ top of the retrieved code? Set a free [Groq](https://console.groq.com) key first
 
 Prefer a manual (non-Docker) setup? See [Running locally](#running-locally).
 
-The compose file publishes the app on `127.0.0.1:8000` only, because the web UI has no
-login. To reach it from another machine, change the `ports` line and put an
-authenticating proxy in front (see [SECURITY.md](SECURITY.md)).
+The compose file publishes the app on `127.0.0.1:8000` only. To share it with your team,
+set a password first: see [Share it with your team](#share-it-with-your-team-optional-login).
 
 ## Use it from your AI coding agent (MCP)
 
@@ -90,9 +89,10 @@ Indexing started: id=1 distributed-rate-limiter-gateway. Poll get_repo('1').
 For clients that launch a subprocess instead of connecting over HTTP, there is a stdio
 mode: `python -m app.mcp_server` (needs `DATABASE_URL`).
 
-**Exposing it beyond localhost?** Set `MCP_AUTH_TOKEN` (clients then send
-`Authorization: Bearer <token>`; in Claude Code add `--header "Authorization: Bearer ..."`)
-and add your hostname to `MCP_ALLOWED_HOSTS`. See [SECURITY.md](SECURITY.md).
+**Exposing it beyond localhost?** Turn on the login (`APP_PASSWORD`, below): `/mcp` then
+needs `Authorization: Bearer <token>` too (in Claude Code add `--header "Authorization:
+Bearer ..."`; the setup panel in the UI shows the exact command). Add your hostname to
+`MCP_ALLOWED_HOSTS`. A separate `MCP_AUTH_TOKEN` still works and takes priority on `/mcp`.
 
 ## Read the code around a hit
 
@@ -324,10 +324,52 @@ How the token is handled:
   asked for a login: the repo is private or does not exist. To index private repos, set
   GIT_TOKENS=github.com=...". A wrong or expired token says the token was rejected.
 
-Once indexed, a private repo's code is served by this server like any other, and the web
-UI and REST API have no login. Keep the server on localhost (the compose default) or
-behind an authenticating proxy, and set `MCP_AUTH_TOKEN` if `/mcp` is reachable from
-other machines.
+Once indexed, a private repo's code is served by this server like any other. Keep the
+server on localhost (the compose default) or turn on the login below before anyone else
+can reach it.
+
+## Share it with your team: optional login
+
+Set one password and the whole server is locked: the web UI, the REST API and the MCP
+endpoint. Off by default, so a laptop setup stays one command.
+
+```bash
+# On the machine that runs it (a 12+ character password; a random one is easiest):
+export APP_PASSWORD="$(openssl rand -base64 18)"
+export SESSION_SECRET="$(openssl rand -hex 32)"   # keeps people logged in across restarts
+export API_TOKEN="$(openssl rand -hex 24)"        # optional: for scripts, so they never hold the password
+docker compose up
+```
+
+<p align="center"><img src="docs/login.png" alt="The web UI with login on: a Log in panel with a password field and the message 'wrong password' after a bad attempt; no repos or search panels are shown." width="80%"></p>
+
+- **People** open the page, type the password once and get a session cookie for 7 days
+  (`SESSION_HOURS`). The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` on https.
+  **Log out** ends that session on the server too, not just in the browser. Changing the
+  password logs everyone out.
+- **Scripts** send `Authorization: Bearer $API_TOKEN` (or the password):
+  `curl -H "Authorization: Bearer $API_TOKEN" localhost:8000/api/repos`.
+- **AI agents** send the same header to `/mcp`. With login on, the setup panel's commands
+  include it:
+  `claude mcp add --transport http codebase-qa https://code.example.com/mcp --header "Authorization: Bearer <token>"`
+- **Guessing is slowed.** Ten wrong passwords from one address in 15 minutes and that
+  address waits (HTTP 429 with `Retry-After`). A password shorter than 12 characters
+  stops the server at startup instead of protecting it badly.
+- **Strangers see nothing.** Without a login every `/api` route, `/docs` and `/mcp`
+  answer 401. The page itself loads (it only shows the login form) and `/health` still
+  answers for container health checks, minus the list of private-repo hosts.
+- **Cross-site requests are refused.** A web page on another site can't use your
+  cookie to index, refresh or remove repos: `SameSite=Strict`, plus a check that the
+  `Origin` matches the server.
+
+To serve other machines, change the compose `ports` line to `"8000:8000"`, put the app
+behind https (Caddy, nginx, a PaaS), and add your hostname to `MCP_ALLOWED_HOSTS`. Behind
+a proxy, start uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy ip>` so the
+throttle sees real client addresses and cookies get `Secure`.
+
+One shared password, not user accounts: everyone who has it sees every indexed repo.
+Per-user accounts and SSO are not built (Sourcebot, for comparison, has email/password
+accounts on by default and SSO, and its docs say auth cannot be turned off).
 
 ### How this compares
 
@@ -339,9 +381,10 @@ other machines.
 | Search style | Hybrid: embeddings + identifier-aware BM25, fused with RRF | Questions answered over a generated wiki | Regex and glob code search (`grep`, `glob`) |
 | Read a file | `read_file` with a line range, at the indexed commit (500 lines per call) | Wiki pages, not source files | `read_file` with `offset`/`limit` (500 lines max) and a git `ref` |
 | Many repos, filters | `search_code(repo="*")` or a list; `path`, `exclude_path` globs and `language` | One repo per question (docs list no multi-repo option) | `filterByRepoIds` and `filterByLanguages` on `search_code`; `repo:`, `file:`, `lang:` and `-` negation in its query syntax |
+| Login | Off by default; one `APP_PASSWORD` locks UI, REST and MCP, with bearer tokens for scripts and agents | None on the free service | Accounts on by default (email/password, email codes, SSO); its FAQ says auth cannot be turned off |
 
 Facts from each project's own docs, read 2026-12-09 (Sourcebot tool list re-read
-2026-12-15; filter rows read 2026-12-17 from Sourcebot's
+2026-12-15; login row from Sourcebot's [auth overview](https://docs.sourcebot.dev/docs/configuration/auth/overview) and [FAQ](https://docs.sourcebot.dev/docs/configuration/auth/faq), read 2026-12-17; filter rows read 2026-12-17 from Sourcebot's
 [search syntax](https://docs.sourcebot.dev/docs/features/search/syntax-reference.md) and
 [`@sourcebot/mcp`](https://www.npmjs.com/package/%40sourcebot%2Fmcp) pages). DeepWiki is the easiest if your
 repo is public and you are happy with a hosted service. Sourcebot is a fuller code
@@ -546,7 +589,12 @@ All optional, via environment variables or `.env` (see `.env.example`):
 | `ALLOWED_GIT_HOSTS` | `github.com,gitlab.com,codeberg.org,bitbucket.org` | Hosts the indexer may clone from. `*` allows any https host. |
 | `AUTO_REFRESH_HOURS` | `24` | A search refreshes a repo in the background once its last check is older than this. `0` turns it off. |
 | `AUTO_REFRESH_MAX_JOBS` | `2` | Most auto-refreshes that clone and embed at the same time |
-| `MCP_AUTH_TOKEN` | empty | Bearer token required on `/mcp` when set |
+| `APP_PASSWORD` | empty | Turns on the login for the web UI, `/api` and `/mcp`. At least 12 characters. |
+| `API_TOKEN` | empty | Extra bearer token for scripts and agents (needs `APP_PASSWORD`) |
+| `SESSION_SECRET` | random per start | Signs session cookies; set it so restarts don't log people out |
+| `SESSION_HOURS` | `168` | How long a login lasts |
+| `SESSION_COOKIE_SECURE` | `auto` | `auto` (Secure on https), `true` or `false` |
+| `MCP_AUTH_TOKEN` | empty | Bearer token for `/mcp` only. When set it replaces the login secrets there. |
 | `MCP_ALLOWED_HOSTS` | `localhost:*,127.0.0.1:*,[::1]:*` | Host headers `/mcp` accepts (DNS-rebinding protection) |
 
 ## License

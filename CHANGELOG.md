@@ -7,6 +7,14 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Optional login. Set `APP_PASSWORD` and the web UI shows a login form, every `/api`
+  route, `/docs` and `/mcp` answer 401 without a login, and scripts and agents use
+  `Authorization: Bearer <API_TOKEN or password>`. Session cookies are signed,
+  `HttpOnly`, `SameSite=Strict`, `Secure` on https, last `SESSION_HOURS` (7 days) and are
+  revoked on **Log out**. Wrong passwords are throttled per address (429). Cross-site
+  writes are refused. `/api/session`, `/api/login`, `/api/logout` are new; `/health`
+  gains `auth_required`. The MCP setup panel adds the `Authorization` header when login
+  is on.
 - Search across repos. `GET /api/search?q=...` returns one ranked list over every ready
   repo (or `repos=1,click`), each hit tagged with its repo. MCP `search_code` accepts
   `repo="*"` or a comma-separated list. The web UI has a **Search across repos** panel
