@@ -169,6 +169,35 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/repos/1)
           [ "$code" = "404" ] || { echo "removed repo still answers $code"; exit 1; }
 
+      - name: Turn on the login and check every door is locked
+        env:
+          APP_PASSWORD: ci-password-for-smoke-test
+          API_TOKEN: ci-api-token-for-smoke-test
+        run: |
+          docker compose up -d app
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8000/health | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin)['auth_required'] else 1)" && break
+            sleep 2
+          done
+          curl -sf http://localhost:8000/health | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['auth_required'] and d['private_repo_hosts'] is None, d"
+          for path in /api/repos "/api/search?q=x" /docs; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8000$path")
+            [ "$code" = "401" ] || { echo "$path without login gave $code"; exit 1; }
+          done
+          H='-H Content-Type:application/json -H Accept:application/json,text/event-stream -H MCP-Protocol-Version:2025-06-18'
+          INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/mcp $H -d "$INIT")
+          [ "$code" = "401" ] || { echo "/mcp without token gave $code"; exit 1; }
+          curl -sf -X POST http://localhost:8000/mcp $H -H "Authorization: Bearer $API_TOKEN" -d "$INIT" | grep -q codebase-qa
+          curl -sf http://localhost:8000/api/repos -H "Authorization: Bearer $API_TOKEN" > /dev/null
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/api/login -H Content-Type:application/json -d '{"password":"wrong-password-123"}')
+          [ "$code" = "401" ] || { echo "wrong password gave $code"; exit 1; }
+          curl -sf -c jar -X POST http://localhost:8000/api/login -H Content-Type:application/json -d "{\"password\":\"$APP_PASSWORD\"}" > /dev/null
+          grep -q codeqa_session jar
+          curl -sf -b jar http://localhost:8000/api/session | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['via']=='session', d"
+          curl -sf -b jar -X POST http://localhost:8000/api/logout > /dev/null
+          echo "login ok"
+
       - name: Tear down
         if: always()
         run: docker compose down -v
